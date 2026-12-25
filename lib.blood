@@ -1,0 +1,1298 @@
+namespace artifacts
+
+// Unofficial, clean-room Marrow port of ochotonida/artifacts (15.1.3, MIT).
+// Resident `LiveState` and all declared Marrow hook entrypoints.
+
+/// Tracked remote/local entity `(entity_id, uuid_hi, uuid_lo)` for client 3D wearable updates.
+@derive(Copy, Eq)
+pub struct TrackedWearer {
+    /// Minecraft numeric entity ID.
+    pub entity_id: u32
+    /// Entity UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Entity UUID low 64 bits.
+    pub uuid_lo: u64
+    /// `true` if this entity is a player.
+    pub is_player: bool
+    /// `true` when this entity's last submitted attachment list was non-empty.
+    pub had_attachments: bool
+}
+
+/// Resident per-mod state (stored inside `marrow.state_claim<std.Box<LiveState>>`).
+pub struct LiveState {
+    /// Precomputed `xxh64` lookup table.
+    pub ht: HashTable
+    /// Precomputed 35-rule vanilla loot injection registry.
+    pub loot: LootRegistry
+    /// Active configuration (loaded from `marrow.Save`).
+    pub config: Config
+    /// Monotonic counter bumped whenever `config` changes.
+    pub cfg_rev: u64
+    /// Server-side PRNG.
+    pub rng: Rng
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Monotonic client tick counter.
+    pub client_tick: u64
+    /// `true` once `acc_register_all_specs` succeeded for the current session.
+    pub specs_registered: bool
+    /// `true` once subscribed to `accessories.events.v1`.
+    pub events_subscribed: bool
+    /// Active online players on the server.
+    pub players: Vec<PlayerState>
+    /// Persisted offline+online player records.
+    pub saved_players: Vec<SavedPlayer>
+    /// Active live Mimics on the server.
+    pub mimics: Vec<MimicState>
+    /// Persisted Mimic dormancy/facing records waiting to match loaded entities.
+    pub saved_mimics: Vec<SavedMimic>
+    /// Ring of recent player block breaks for Pickaxe Heater loot attribution.
+    pub recent_breaks: Vec<RecentBreak>
+    /// Reusable scratch buffer for `accessories.api.v1` `GET_EQUIPPED`.
+    pub scratch_entries: Vec<AccEntry>
+    /// Reusable scratch buffer for client 3D wearable attachments.
+    pub scratch_atts: Vec<marrow.EntityAttachment>
+    /// `true` if `on_world_load` saw a corrupt/unreadable save blob (fail closed against overwriting).
+    pub save_load_failed: bool
+    /// `true` if persisted state changed since last save.
+    pub save_dirty: bool
+    /// Total campsites placed in this session (for diagnostics).
+    pub campsites_placed: u32
+
+    // Client-only state (cleared on world load / shutdown; never persisted).
+    /// Cached `custom_model_data` `meta_id`s for 3D wearable sub-parts.
+    pub wearable_metas: WearableMetaCache
+    /// `true` when 3D wearable attachments should be rebuilt on the next client tick.
+    pub client_render_dirty: bool
+    /// Tracked entities for client 3D wearable rendering.
+    pub client_wearers: Vec<TrackedWearer>
+    /// Entity IDs pending `Gpu.entity_attachments_clear`.
+    pub client_clear_eids: Vec<u32>
+    /// Synced local-player disabled-toggle bitmask.
+    pub client_disabled_toggles: u8
+    /// Synced local-player equipped artifact bitmask.
+    pub client_equipped_mask: u64
+    /// Synced local-player Helium Flamingo `isSwimFlying`.
+    pub client_swim_flying: bool
+    /// Synced local-player Helium Flamingo charge (`0..=1000` permille).
+    pub client_swim_charge_pm: u16
+    /// Synced local-player active cooldowns.
+    pub client_cooldowns: Vec<SyncCooldown>
+    /// Client-side Cloud in a Bottle double-jump latch.
+    pub cli_can_double_jump: bool
+    /// Client-side Cloud in a Bottle jump-key release latch.
+    pub cli_released_jump: bool
+    /// Previous client tick's Escape key state.
+    pub cli_prev_esc: bool
+    /// Previous client tick's Helium Flamingo activate key state.
+    pub cli_prev_flamingo: bool
+    /// Previous client tick's toggle key states (`0..5`).
+    pub cli_prev_toggle: [bool; 5]
+    /// Deferred ticks before retrying `Ui.open_local_screen(CONFIG_SCREEN_ID)`.
+    pub pending_open_config_ticks: u8
+    /// Native config screen session state.
+    pub cfg_screen: ConfigScreenState
+    /// HUD overlay state.
+    pub hud: HudState
+}
+
+/// Constructs a fresh `LiveState`.
+pub fn live_state_new() -> LiveState {
+    LiveState {
+        ht: hash_table_new()
+        loot: loot_registry_new()
+        config: config_default()
+        cfg_rev: 1u64
+        rng: rng_new(0xA471_FAC7_2026_1225u64)
+        server_tick: 0u64
+        client_tick: 0u64
+        specs_registered: false
+        events_subscribed: false
+        players: []
+        saved_players: []
+        mimics: []
+        saved_mimics: []
+        recent_breaks: []
+        scratch_entries: Vec.with_capacity<AccEntry>(16u64)
+        scratch_atts: Vec.with_capacity<marrow.EntityAttachment>(16u64)
+        save_load_failed: false
+        save_dirty: false
+        campsites_placed: 0u32
+        wearable_metas: wearable_meta_cache_new()
+        client_render_dirty: true
+        client_wearers: []
+        client_clear_eids: []
+        client_disabled_toggles: 0u8
+        client_equipped_mask: 0u64
+        client_swim_flying: false
+        client_swim_charge_pm: 1000u16
+        client_cooldowns: []
+        cli_can_double_jump: false
+        cli_released_jump: false
+        cli_prev_esc: false
+        cli_prev_flamingo: false
+        cli_prev_toggle: [false; 5]
+        pending_open_config_ticks: 0u8
+        cfg_screen: config_screen_new()
+        hud: hud_state_new()
+    }
+}
+
+/// Claims (or lazily initializes) the resident `LiveState` box.
+pub fn claim_state() -> Option<marrow.StateLease<std.Box<LiveState>>> needs { marrow.Core } {
+    marrow.state_claim<std.Box<LiveState>>() {
+        std.Box.new<LiveState>(live_state_new())
+    }
+}
+
+priv fn clear_client_state(mut st: LiveState) {
+    st.cfg_screen.open = false
+    st.cfg_screen.want_save = false
+    st.cfg_screen.want_cancel = false
+    st.pending_open_config_ticks = 0u8
+    st.client_wearers.clear()
+    st.client_clear_eids.clear()
+    st.client_cooldowns.clear()
+    st.client_disabled_toggles = 0u8
+    st.client_equipped_mask = 0u64
+    st.client_swim_flying = false
+    st.client_swim_charge_pm = 1000u16
+    st.cli_can_double_jump = false
+    st.cli_released_jump = false
+    st.cli_prev_esc = false
+    st.cli_prev_flamingo = false
+    st.cli_prev_toggle = [false; 5]
+    st.hud = hud_state_new()
+    st.wearable_metas = wearable_meta_cache_new()
+    st.client_render_dirty = true
+}
+
+priv fn ensure_accessories_wired(mut st: LiveState) needs { marrow.Core } {
+    if !st.events_subscribed {
+        if marrow.Core.service_subscribe(st.ht.topic_accessories, true) {
+            st.events_subscribed = true
+        }
+    }
+    if !st.specs_registered && marrow.Core.service_exists(st.ht.svc_accessories) {
+        let n: u32 = acc_register_all_specs(st.ht)
+        if n == WEARABLE_COUNT.to_u32() {
+            st.specs_registered = true
+            marrow.Core.log(.Info, "[Artifacts] Registered $n AccessorySpec entries with accessories.api.v1")
+        }
+    }
+}
+
+priv fn upsert_saved_player(mut list: Vec<SavedPlayer>, sp: SavedPlayer) {
+    if sp.uuid_hi == 0u64 && sp.uuid_lo == 0u64 { return }
+    for i in 0u64..list.len() {
+        if list[i].uuid_hi == sp.uuid_hi && list[i].uuid_lo == sp.uuid_lo {
+            list[i] = sp
+            return
+        }
+    }
+    if list.len() < SAVE_MAX_PLAYERS {
+        list.push(sp)
+    }
+}
+
+priv fn find_saved_player(list: [SavedPlayer], hi: u64, lo: u64) -> Option<SavedPlayer> {
+    if hi == 0u64 && lo == 0u64 { return .None }
+    for i in 0u64..list.len() {
+        if list[i].uuid_hi == hi && list[i].uuid_lo == lo {
+            return .Some(list[i])
+        }
+    }
+    .None
+}
+
+priv fn ensure_player(mut st: LiveState, player_id: u32) -> u64 needs { marrow.WorldRead } {
+    if find_player_idx(st.players.view_of(), player_id) is .Some(i) {
+        return i
+    }
+    let (hi, lo) = marrow.WorldRead.player_uuid(player_id) ?? (0u64, 0u64)
+    let ps: PlayerState = player_state_new(player_id, hi, lo)
+    if find_saved_player(st.saved_players.view_of(), hi, lo) is .Some(sp) {
+        ps.disabled_toggles = sp.disabled_toggles & TOGGLE_MASK
+        ps.swim_charge = sp.swim_charge_permille.to_f64() / 1000.0f64
+    }
+    let idx: u64 = st.players.len()
+    st.players.push(ps)
+    idx
+}
+
+priv fn snapshot_player_to_saved(mut st: LiveState, ps: PlayerState) {
+    let pm: u16 = clamp_i32(std.f64.floor(ps.swim_charge * 1000.0f64 + 0.5f64).to_i32(), 0i32, 1000i32).to_u16()
+    upsert_saved_player(mut st.saved_players, SavedPlayer {
+        uuid_hi: ps.uuid_hi
+        uuid_lo: ps.uuid_lo
+        disabled_toggles: ps.disabled_toggles & TOGGLE_MASK
+        swim_charge_permille: pm
+    })
+}
+
+priv fn save_world_now(mut st: LiveState) needs { marrow.Save } {
+    if st.save_load_failed { return }
+    for i in 0u64..st.players.len() {
+        let ps: PlayerState = st.players[i]
+        snapshot_player_to_saved(mut st, ps)
+    }
+    let sm: Vec<SavedMimic> = Vec.with_capacity<SavedMimic>(st.mimics.len())
+    for i in 0u64..st.mimics.len() {
+        let m: MimicState = st.mimics[i]
+        if !m.died && (m.uuid_hi != 0u64 || m.uuid_lo != 0u64) && sm.len() < SAVE_MAX_MIMICS {
+            sm.push(SavedMimic { uuid_hi: m.uuid_hi, uuid_lo: m.uuid_lo, dormant: m.dormant, facing: m.facing })
+        }
+    }
+    let blob: Vec<u8> = encode_saved_world(st.saved_players.view_of(), sm.view_of())
+    if marrow.Save.save_blob(SAVE_KEY_WORLD, blob.view_of()) {
+        st.save_dirty = false
+    }
+}
+
+priv fn apply_toggle(mut st: LiveState, player_id: u32, tid: u8) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    if tid >= TOGGLE_COUNT || player_id == 0u32 { return false }
+    let pi: u64 = ensure_player(mut st, player_id)
+    let bit: u8 = 1u8 << tid
+    let next: u8 = st.players[pi].disabled_toggles ^ bit
+    st.players[pi].disabled_toggles = next
+    st.players[pi].sync_dirty = true
+    let ps_copy: PlayerState = st.players[pi]
+    snapshot_player_to_saved(mut st, ps_copy)
+    st.save_dirty = true
+    marrow.Save.mark_dirty()
+    send_player_state_s2c(ps_copy, st.ht, st.server_tick)
+    let disabled: bool = (next & bit) != 0u8
+    let nm: str = toggle_display_name(tid)
+    let msg: str = if disabled { "$nm: OFF" } else { "$nm: ON" }
+    let _ = marrow.WorldWrite.send_player_message(player_id, marrow.MSG_KIND_ACTIONBAR, msg)
+    !disabled
+}
+
+priv fn remember_client_wearer(mut st: LiveState, eid: u32, hi: u64, lo: u64, is_player: bool) {
+    if eid == 0u32 || (hi == 0u64 && lo == 0u64) { return }
+    for i in 0u64..st.client_wearers.len() {
+        if st.client_wearers[i].entity_id == eid {
+            st.client_wearers[i].uuid_hi = hi
+            st.client_wearers[i].uuid_lo = lo
+            st.client_wearers[i].is_player = is_player
+            return
+        }
+    }
+    if st.client_wearers.len() < 256u64 {
+        st.client_wearers.push(TrackedWearer { entity_id: eid, uuid_hi: hi, uuid_lo: lo, is_player, had_attachments: false })
+    }
+}
+
+priv fn forget_client_wearer(mut st: LiveState, eid: u32) {
+    let i: u64 = 0u64
+    while i < st.client_wearers.len() {
+        if st.client_wearers[i].entity_id == eid {
+            if st.client_wearers[i].had_attachments && st.client_clear_eids.len() < 256u64 {
+                st.client_clear_eids.push(eid)
+            }
+            let last: u64 = st.client_wearers.len() - 1u64
+            if i != last { st.client_wearers[i] = st.client_wearers[last] }
+            let _ = try st.client_wearers.pop()
+            return
+        }
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle & persistence hooks
+// ---------------------------------------------------------------------------
+
+/// Initializes Artifacts configuration and subscribes to `accessories.events.v1`.
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load()
+    sl[0u64].cfg_rev += 1u64
+    if marrow.Core.service_subscribe(sl[0u64].ht.topic_accessories, true) {
+        sl[0u64].events_subscribed = true
+    }
+    marrow.Core.log(.Info, "[Artifacts] init ready: items=$ITEM_COUNT wearables=$WEARABLE_COUNT loot_rules=${sl[0u64].loot.rules.len()}")
+}
+
+/// Clears transient UI state and drops the resident state box on shutdown.
+pub fn on_shutdown() needs { marrow.Core } {
+    if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+        let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+        clear_client_state(mut sl[0u64])
+        marrow.state_release<std.Box<LiveState>>(move lease)
+    }
+    marrow.state_drop<std.Box<LiveState>>()
+}
+
+/// Reloads configuration from `marrow.Save` and marks modifiers and 3D renderers dirty.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].config = config_load()
+    sl[0u64].cfg_rev += 1u64
+    sl[0u64].client_render_dirty = true
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if (ev.flags & marrow.EV_FLAG_DATAPACK_RELOAD) != 0u32 {
+        sl[0u64].specs_registered = false
+    }
+}
+
+/// Loads persisted player toggles and Mimic dormancy records, clearing transient UI state.
+pub fn on_world_load() needs { marrow.Core, marrow.Save, marrow.WorldRead } {
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    clear_client_state(mut sl[0u64])
+    sl[0u64].players.clear()
+    sl[0u64].saved_players.clear()
+    sl[0u64].mimics.clear()
+    sl[0u64].saved_mimics.clear()
+    sl[0u64].recent_breaks.clear()
+    sl[0u64].specs_registered = false
+    sl[0u64].save_load_failed = false
+    sl[0u64].save_dirty = false
+    sl[0u64].campsites_placed = 0u32
+
+    let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
+    let seed_hi: u64 = wire.get_u64_le(wid.world_id, 0u64) ^ wire.get_u64_le(wid.world_id, 8u64)
+    sl[0u64].rng = rng_new(splitmix64(seed_hi ^ 0xA471_FAC7_2026_1225u64))
+
+    let buf: [u8; 49152] = [0u8; 49152]
+    let n: i64 = marrow.Save.load_blob(SAVE_KEY_WORLD, mut buf)
+    if n == -1i64 {
+        // Confirmed absent (fresh world).
+    } else if n < 0i64 || n.to_u64() > SAVE_MAX_BYTES {
+        sl[0u64].save_load_failed = true
+        marrow.Core.log(.Warn, "[Artifacts] Save blob load error ($n); refusing to overwrite existing data")
+    } else if decode_saved_world(buf[0u64..n.to_u64()]) is .Some(sw) {
+        sl[0u64].saved_players = sw.players
+        sl[0u64].saved_mimics = sw.mimics
+    } else {
+        sl[0u64].save_load_failed = true
+        marrow.Core.log(.Warn, "[Artifacts] Corrupt ART1 save blob ($n B); refusing to overwrite")
+    }
+    ensure_accessories_wired(mut sl[0u64])
+}
+
+/// Flushes persisted player toggles and Mimic dormancy records to `.msav`.
+pub fn on_world_save() needs { marrow.Core, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    save_world_now(mut sl[0u64])
+}
+
+/// Initializes a joining player's `PlayerState` and pushes initial `S2C_PLAYER_STATE`.
+pub fn on_player_join() needs { marrow.Core, marrow.WorldRead, marrow.Net } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    ensure_accessories_wired(mut sl[0u64])
+    let pi: u64 = ensure_player(mut sl[0u64], ev.player_id)
+    sl[0u64].players[pi].equip_dirty = true
+    sl[0u64].players[pi].sync_dirty = true
+    send_player_state_s2c(sl[0u64].players[pi], sl[0u64].ht, sl[0u64].server_tick)
+}
+
+/// Snapshots a leaving player's state and removes any Cowboy Hat mount modifier.
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if find_player_idx(sl[0u64].players.view_of(), ev.player_id) is .Some(pi) {
+        let ps: PlayerState = sl[0u64].players[pi]
+        if ps.buffed_mount.bits != 0u64 {
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(ps.buffed_mount, prim.id_hash_full("minecraft:movement_speed"), "artifacts:mount_speed")
+        }
+        snapshot_player_to_saved(mut sl[0u64], ps)
+        let last: u64 = sl[0u64].players.len() - 1u64
+        if pi != last { sl[0u64].players[pi] = sl[0u64].players[last] }
+        let _ = try sl[0u64].players.pop()
+        save_world_now(mut sl[0u64])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server simulation hooks
+// ---------------------------------------------------------------------------
+
+/// Ticks all online players' artifact abilities and all live Mimics.
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].server_tick += 1u64
+    let tick: u64 = sl[0u64].server_tick
+    if !sl[0u64].specs_registered || !sl[0u64].events_subscribed {
+        ensure_accessories_wired(mut sl[0u64])
+    }
+
+    let pbuf: [u32; 64] = [0u32; 64]
+    let pn: u32 = marrow.WorldRead.player_list(mut pbuf)
+    let plim: u64 = if pn.to_u64() < 64u64 { pn.to_u64() } else { 64u64 }
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let cfg_rev: u64 = sl[0u64].cfg_rev
+
+    for i in 0u64..plim {
+        let pid: u32 = pbuf[i]
+        if pid == 0u32 { continue }
+        let pi: u64 = ensure_player(mut sl[0u64], pid)
+        let ps: PlayerState = sl[0u64].players[pi]
+        let rng_loc: Rng = sl[0u64].rng
+        tick_player(mut ps, ht, cfg, cfg_rev, tick, mut sl[0u64].scratch_entries, mut rng_loc)
+        sl[0u64].rng = rng_loc
+        sl[0u64].players[pi] = ps
+    }
+
+    // Tick live Mimics and prune dead ones.
+    let mi: u64 = 0u64
+    while mi < sl[0u64].mimics.len() {
+        let m: MimicState = sl[0u64].mimics[mi]
+        let alive: bool = mimic_tick_one(mut m, ht, tick, pbuf[0u64..plim], mut sl[0u64].rng)
+        if alive {
+            sl[0u64].mimics[mi] = m
+            mi += 1u64
+        } else {
+            let last: u64 = sl[0u64].mimics.len() - 1u64
+            if mi != last { sl[0u64].mimics[mi] = sl[0u64].mimics[last] }
+            let _ = try sl[0u64].mimics.pop()
+        }
+    }
+
+    // Prune stale `recent_breaks` older than 2 ticks.
+    if !sl[0u64].recent_breaks.is_empty() {
+        let bi: u64 = 0u64
+        while bi < sl[0u64].recent_breaks.len() {
+            if tick > sl[0u64].recent_breaks[bi].tick + 2u64 {
+                let last: u64 = sl[0u64].recent_breaks.len() - 1u64
+                if bi != last { sl[0u64].recent_breaks[bi] = sl[0u64].recent_breaks[last] }
+                let _ = try sl[0u64].recent_breaks.pop()
+            } else {
+                bi += 1u64
+            }
+        }
+    }
+
+    if sl[0u64].save_dirty && (tick % 100u64) == 0u64 {
+        save_world_now(mut sl[0u64])
+    }
+}
+
+/// Applies `artifacts:magnetism` item attraction on `HOOK_EFFECT_TICK`.
+pub fn on_effect_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if ev.item_hash != sl[0u64].ht.eff_magnetism { return }
+    let amp: i32 = (ev.flags & 0xFFu32).to_i32()
+    let eid_u32: u32 = if ev.player_id != 0u32 { ev.player_id } else { (ev.block_hash & 0xFFFF_FFFFu64).to_u32() }
+    let target_eid: ai.EntityId = if ev.block_hash != 0u64 { ai.EntityId { bits: ev.block_hash } } else { live_entity_id(eid_u32) }
+    if find_player_idx(sl[0u64].players.view_of(), eid_u32).is_some() {
+        let pos: marrow.Vec3d = marrow.WorldRead.player_pos(eid_u32)
+        let dim: i32 = marrow.WorldRead.player_dim(eid_u32)
+        let _ = apply_magnetism_tick(sl[0u64].ht, dim, pos, amp)
+    } else if marrow.WorldRead.entity_get(target_eid) is .Some(inf) {
+        let _ = apply_magnetism_tick(sl[0u64].ht, inf.dim, inf.pos, amp)
+    } else {
+        let pos: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() + 0.5f64, y: ev.y.to_f64(), z: ev.z.to_f64() + 0.5f64 }
+        let _ = apply_magnetism_tick(sl[0u64].ht, ev.dim, pos, amp)
+    }
+}
+
+/// Dispatches damage immunities, melee procs, retaliation, hurt sounds, and Mimic deflection.
+pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let tick: u64 = sl[0u64].server_tick
+    st_on_combat(mut sl[0u64], ht, cfg, tick, ci)
+}
+
+/// Handles `Chorus Totem` death protection, Mimic death XP/sound, and player respawn refresh.
+pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let is_player: bool = (ev.flags & marrow.LIVING_DEATH_FLAG_IS_PLAYER) != 0u32 && ev.player_id != 0u32
+
+    if ev.kind == marrow.LIVING_DEATH_EV_TOTEM_CHECK {
+        if !is_player { return }
+        let pi: u64 = ensure_player(mut sl[0u64], ev.player_id)
+        let ps: PlayerState = sl[0u64].players[pi]
+        let ht: HashTable = sl[0u64].ht
+        let cfg: Config = sl[0u64].config
+        let rng_loc: Rng = sl[0u64].rng
+        let saved: bool = try_activate_chorus_totem(mut ps, ht, cfg, ev, mut sl[0u64].scratch_entries, mut rng_loc)
+        sl[0u64].rng = rng_loc
+        if saved {
+            marrow.Core.log(.Info, "[Artifacts] Chorus Totem saved player=${ev.player_id}")
+        }
+        sl[0u64].players[pi] = ps
+        return
+    }
+
+    if ev.kind == marrow.LIVING_DEATH_EV_DEATH {
+        if ev.entity_type_hash == sl[0u64].ht.ent_mimic {
+            let already: bool = false
+            if mimic_find(sl[0u64].mimics.view_of(), ev.entity_id) is .Some(mi) {
+                already = sl[0u64].mimics[mi].died
+                sl[0u64].mimics[mi].died = true
+            }
+            if !already {
+                let p: f32 = 0.8f32 + rng_f32(mut sl[0u64].rng) * 0.4f32
+                marrow.WorldWrite.play_sound(sl[0u64].ht.snd_mimic_death, 0u64, ev.dim, ev.pos, 1.0f32, p, 0u16)
+                let atk_id: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
+                if find_player_idx(sl[0u64].players.view_of(), atk_id).is_some() {
+                    let _ = marrow.WorldWrite.spawn_xp_orb(ev.dim, ev.pos, MIMIC_XP_REWARD)
+                }
+            }
+        }
+        return
+    }
+
+    if ev.kind == marrow.LIVING_DEATH_EV_RESPAWN && is_player {
+        if ev.old_player_id != 0u32 && ev.old_player_id != ev.player_id {
+            if find_player_idx(sl[0u64].players.view_of(), ev.old_player_id) is .Some(oi) {
+                let old_ps: PlayerState = sl[0u64].players[oi]
+                snapshot_player_to_saved(mut sl[0u64], old_ps)
+                let last: u64 = sl[0u64].players.len() - 1u64
+                if oi != last { sl[0u64].players[oi] = sl[0u64].players[last] }
+                let _ = try sl[0u64].players.pop()
+            }
+        }
+        let pi: u64 = ensure_player(mut sl[0u64], ev.player_id)
+        sl[0u64].players[pi].applied_attr_mask = 0u32
+        sl[0u64].players[pi].applied_traits = 0u32
+        sl[0u64].players[pi].applied_fortune = 0i16
+        sl[0u64].players[pi].applied_looting = 0i16
+        sl[0u64].players[pi].active_eff_mask = 0u8
+        sl[0u64].players[pi].swim_flying = false
+        sl[0u64].players[pi].swim_charge = 1.0f64
+        sl[0u64].players[pi].equip_dirty = true
+        sl[0u64].players[pi].sync_dirty = true
+        sl[0u64].client_render_dirty = true
+    }
+}
+
+/// Wakes a dormant Mimic when a player right-clicks it.
+pub fn on_entity_interact() needs { marrow.Core, marrow.WorldRead } {
+    let .Some(ev) = marrow.WorldRead.entity_interact_event() else { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if ev.target_type_hash == sl[0u64].ht.ent_mimic {
+        if mimic_find(sl[0u64].mimics.view_of(), ev.target_id) is .Some(mi) {
+            mimic_wake(mut sl[0u64].mimics[mi], ev.player_id)
+        }
+    }
+}
+
+/// Tracks `MarrowEntity` lifecycle (`LOADED`, `HURT`, `DEATH`, `REMOVED`) for `artifacts:mimic`.
+pub fn on_entity_event() needs { marrow.Core, marrow.WorldRead, marrow.Data } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let kind: u32 = marrow.entity_event_kind(ev)
+    if kind == 0u32 { return }
+    let eid: ai.EntityId = marrow.entity_event_entity(ev)
+    if eid.bits == 0u64 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let .Some(mimic_def) = marrow.Data.find_def_id(content.TBL_ENTITY.to_u8(), sl[0u64].ht.ent_mimic) else { return }
+    if marrow.entity_event_def_id(ev) != mimic_def { return }
+
+    if kind == marrow.ENTITY_EVENT_LOADED {
+        if mimic_find(sl[0u64].mimics.view_of(), eid).is_none() && sl[0u64].mimics.len() < MAX_LIVE_MIMICS {
+            let (hi, lo) = marrow.WorldRead.entity_uuid(eid) ?? (0u64, 0u64)
+            let dormant: bool = false
+            let facing: u8 = 255u8
+            for i in 0u64..sl[0u64].saved_mimics.len() {
+                if sl[0u64].saved_mimics[i].uuid_hi == hi && sl[0u64].saved_mimics[i].uuid_lo == lo && (hi != 0u64 || lo != 0u64) {
+                    dormant = sl[0u64].saved_mimics[i].dormant
+                    facing = sl[0u64].saved_mimics[i].facing
+                    break
+                }
+            }
+            let ms: MimicState = mimic_state_new(eid, dormant, facing)
+            ms.uuid_hi = hi
+            ms.uuid_lo = lo
+            sl[0u64].mimics.push(ms)
+        }
+    } else if kind == marrow.ENTITY_EVENT_REMOVED {
+        if mimic_find(sl[0u64].mimics.view_of(), eid) is .Some(mi) {
+            let last: u64 = sl[0u64].mimics.len() - 1u64
+            if mi != last { sl[0u64].mimics[mi] = sl[0u64].mimics[last] }
+            let _ = try sl[0u64].mimics.pop()
+        }
+    }
+}
+
+/// Discovers `/summon artifacts:mimic` instances and notifies watchers of tracked living entities for 3D wearables.
+pub fn on_entity_track(ev: marrow.EntityTrackEvent) needs { marrow.Core, marrow.Net } {
+    if !ev.is_living || ev.watcher_player_id == 0u32 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if ev.started && ev.entity_type_hash == sl[0u64].ht.ent_mimic {
+        if mimic_find(sl[0u64].mimics.view_of(), ev.entity).is_none() && sl[0u64].mimics.len() < MAX_LIVE_MIMICS {
+            let ms: MimicState = mimic_state_new(ev.entity, false, 255u8)
+            ms.uuid_hi = ev.uuid_hi
+            ms.uuid_lo = ev.uuid_lo
+            sl[0u64].mimics.push(ms)
+        }
+        return
+    }
+    let eid_u32: u32 = (ev.entity.bits & 0xFFFF_FFFFu64).to_u32()
+    if eid_u32 != 0u32 && (ev.uuid_hi != 0u64 || ev.uuid_lo != 0u64) {
+        let pkt: [u8; 23] = encode_s2c_track_entity(ev.started, eid_u32, ev.uuid_hi, ev.uuid_lo)
+        let _ = marrow.Net.send_player(ev.watcher_player_id, sl[0u64].ht.net_channel, pkt)
+    }
+}
+
+/// Handles `EV_FLAG_ITEM_FINISH_USE` (Everlasting Beef/Steak, Onion Ring, Rooted Boots)
+/// and plain `use`/`useOn` (`mimic_spawn_egg`, `Warp Drive` Ender Pearl).
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 || ev.item_hash == 0u64 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let tick: u64 = sl[0u64].server_tick
+
+    if (ev.flags & marrow.EV_FLAG_ITEM_FINISH_USE) != 0u32 {
+        let pi: u64 = ensure_player(mut sl[0u64], ev.player_id)
+        let ps: PlayerState = sl[0u64].players[pi]
+        handle_item_finish_use(mut ps, ht, cfg, ev, tick)
+        sl[0u64].players[pi] = ps
+        return
+    }
+
+    // Strictly guard plain `use`/`useOn` against all `EV_FLAG_ITEM_*` sub-event flags.
+    if !marrow.event_is_plain_item_use(ev) { return }
+
+    // 1. Mimic Spawn Egg `useOn` (face 0..=5).
+    if ev.item_hash == ht.items[IT_MIMIC_SPAWN_EGG.to_u64()] && ev.face <= 5u8 {
+        let (sx, sy, sz) = offset_face(ev.x, ev.y, ev.z, ev.face)
+        let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
+        let eid: ai.EntityId = mimic_spawn(mut sl[0u64].mimics, ht, ev.dim, pos, false, 255u8)
+        if eid.bits != 0u64 {
+            let creative: bool = match marrow.WorldRead.player_vitals(ev.player_id) {
+                .Some(pv) => pv.game_mode == marrow.GAME_MODE_CREATIVE,
+                .None => false,
+            }
+            if !creative {
+                let slot: u16 = if ev.hand == 1u8 {
+                    40u16
+                } else {
+                    let sel: u32 = marrow.WorldRead.player_selected_slot(ev.player_id.to_u64())
+                    if sel < 9u32 { sel.to_u16() } else { 0u16 }
+                }
+                let cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(ev.player_id, slot)
+                if cur.amount >= 1i64 && cur.key.bits == ev.item_hash {
+                    let next: marrow.StackHandle = marrow.StackHandle {
+                        key: if cur.amount > 1i64 { cur.key } else { resource.key_empty() }
+                        amount: cur.amount - 1i64
+                        aux_val: if cur.amount > 1i64 { cur.aux_val } else { 0u64 }
+                    }
+                    let _ = marrow.WorldWrite.set_player_slot(ev.player_id, slot, next)
+                }
+            }
+            let _ = marrow.WorldWrite.player_award_stat(ev.player_id, marrow.STAT_ITEM_USED, ev.item_hash, 1i32)
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // 2. Warp Drive: non-consuming Ender Pearl throw costing hunger.
+    if ev.item_hash == ht.ender_pearl && ev.face > 5u8 {
+        let pi: u64 = ensure_player(mut sl[0u64], ev.player_id)
+        let ps: PlayerState = sl[0u64].players[pi]
+        let _ = handle_warp_drive_pearl(mut ps, ht, cfg, ev, tick, mut sl[0u64].rng)
+        sl[0u64].players[pi] = ps
+    }
+}
+
+/// Spawns a Mimic when a dispenser fires `artifacts:mimic_spawn_egg`.
+pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldWrite, marrow.Data } {
+    if ev.is_dropper || ev.count == 0u32 || ev.meta_id == marrow.META_ID_INVALID { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if ev.item_hash != sl[0u64].ht.items[IT_MIMIC_SPAWN_EGG.to_u64()] { return }
+    let (sx, sy, sz) = offset_face(ev.x, ev.y, ev.z, ev.facing)
+    let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
+    let ht: HashTable = sl[0u64].ht
+    let eid: ai.EntityId = mimic_spawn(mut sl[0u64].mimics, ht, ev.dim, pos, false, 255u8)
+    if eid.bits != 0u64 {
+        let rem: u32 = ev.count - 1u32
+        let _ = marrow.WorldWrite.dispense_set_result(if rem > 0u32 { ev.item_hash } else { 0u64 }, if rem > 0u32 { ev.meta_id } else { 0u32 }, rem)
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Records the breaking player for `Pickaxe Heater` attribution inside `HOOK_LOOT_MODIFY`.
+pub fn on_block_break() needs { marrow.Core } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.player_id == 0u32 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if !is_raw_ore_block(sl[0u64].ht, ev.block_hash) { return }
+    if sl[0u64].recent_breaks.len() >= 64u64 {
+        sl[0u64].recent_breaks.clear()
+    }
+    sl[0u64].recent_breaks.push(RecentBreak {
+        dim: ev.dim, x: ev.x, y: ev.y, z: ev.z,
+        player_id: ev.player_id,
+        tick: sl[0u64].server_tick,
+    })
+}
+
+/// Applies all 30 chest, 5 archaeology, 2 entity, mimic, campsite, and Pickaxe Heater loot edits.
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldWrite } {
+    let .Some(info) = marrow.WorldWrite.loot_info() else { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let breaker_heater: bool = false
+    if (info.flags & (marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN)) == (marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN)
+        && is_raw_ore_block(sl[0u64].ht, info.block_hash)
+    {
+        let bx: i32 = floor_i32(info.origin_x)
+        let by: i32 = floor_i32(info.origin_y)
+        let bz: i32 = floor_i32(info.origin_z)
+        let tick: u64 = sl[0u64].server_tick
+        for i in 0u64..sl[0u64].recent_breaks.len() {
+            let rb: RecentBreak = sl[0u64].recent_breaks[i]
+            if rb.dim == info.dim && rb.x == bx && rb.y == by && rb.z == bz && tick <= rb.tick + 2u64 {
+                if find_player_idx(sl[0u64].players.view_of(), rb.player_id) is .Some(pi) {
+                    breaker_heater = ps_active(sl[0u64].players[pi], IT_PICKAXE_HEATER, tick)
+                }
+                break
+            }
+        }
+    }
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let rng_loc: Rng = sl[0u64].rng
+    apply_loot_modify(sl[0u64].loot, ht, cfg, info, breaker_heater, mut rng_loc)
+    sl[0u64].rng = rng_loc
+}
+
+/// Runs deterministic underground campsite generation on newly promoted Overworld chunks.
+pub fn on_chunk_gen() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    if ev.dim != 0i32 { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
+    let seed: u64 = wire.get_u64_le(wid.world_id, 0u64) ^ wire.get_u64_le(wid.world_id, 8u64)
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let n: u32 = try_generate_campsites_in_chunk(mut sl[0u64].mimics, ht, cfg, seed, ev.dim, ev.cx, ev.cz)
+    if n > 0u32 {
+        sl[0u64].campsites_placed += n
+    }
+}
+
+/// Handles inbound `artifacts:c2s` packets with strict validation and server authority.
+pub fn on_net_c2s() needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let ch: u64 = chan_c2s()
+    let buf: [u8; 1024] = [0u8; 1024]
+    let budget: u32 = 0u32
+    while budget < 64u32 {
+        budget += 1u32
+        let .Some((sender_id, plen)) = marrow.Net.recv(ch, mut buf) else { break }
+        if sender_id == 0u32 || plen.to_u64() > NET_MAX_BYTES { continue }
+        let .Some(pkt) = decode_c2s(buf[0u64..plen.to_u64()]) else { continue }
+        match pkt {
+            .DoubleJump => {
+                let pi: u64 = ensure_player(mut sl[0u64], sender_id)
+                let ps: PlayerState = sl[0u64].players[pi]
+                let ht: HashTable = sl[0u64].ht
+                let cfg: Config = sl[0u64].config
+                let tick: u64 = sl[0u64].server_tick
+                let _ = handle_double_jump(mut ps, ht, cfg, tick, mut sl[0u64].rng)
+                sl[0u64].players[pi] = ps
+            },
+            .ToggleKey { toggle_id } => {
+                let _ = apply_toggle(mut sl[0u64], sender_id, toggle_id)
+            },
+            .SwimFlying { flying } => {
+                let pi: u64 = ensure_player(mut sl[0u64], sender_id)
+                let ps: PlayerState = sl[0u64].players[pi]
+                let tick: u64 = sl[0u64].server_tick
+                if flying {
+                    if ps_active(ps, IT_HELIUM_FLAMINGO, tick)
+                        && sl[0u64].config.items.flamingo_flight_duration > 0i32
+                        && ps.swim_charge > 0.0f64
+                    {
+                        if marrow.WorldRead.player_vitals(sender_id) is .Some(pv) {
+                            if (pv.flags & (marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_FLYING | marrow.PLAYER_FLAG_FALL_FLYING | marrow.PLAYER_FLAG_DEAD)) == 0u32 {
+                                ps.swim_flying = true
+                                ps.sync_dirty = true
+                            }
+                        }
+                    }
+                } else if ps.swim_flying {
+                    ps.swim_flying = false
+                    ps.sync_dirty = true
+                    let dim: i32 = marrow.WorldRead.player_dim(sender_id)
+                    let pos: marrow.Vec3d = marrow.WorldRead.player_pos(sender_id)
+                    marrow.WorldWrite.play_sound(sl[0u64].ht.snd_pop, 0u64, dim, pos, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+                    let cd_raw: i32 = sl[0u64].config.items.flamingo_cooldown * 20i32
+                    ps_set_cooldown(mut ps, sl[0u64].ht, IT_HELIUM_FLAMINGO, tick, if cd_raw < 5i32 { 5i32 } else { cd_raw })
+                }
+                sl[0u64].players[pi] = ps
+            },
+            .SetLootMask { mask } => {
+                if marrow.WorldRead.player_perm_level(sender_id) >= 2u8 {
+                    sl[0u64].config.items.generate_as_loot = mask & ALL_ARTIFACTS_LOOT_MASK
+                    sl[0u64].cfg_rev += 1u64
+                }
+            },
+        }
+    }
+}
+
+/// Handles `/artifacts`, `/artifacts config`, and `/artifacts toggle <ability>` on the server.
+pub fn on_command_exec() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let raw: str = ev.text.trim()
+    let t: str = if raw.starts_with("/") { raw[1u64..raw.len()].clone() } else { raw }
+    if t != "artifacts" && !t.starts_with("artifacts ") { return }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let target_pid: u32 = if ev.sender_id != 0u32 {
+        ev.sender_id
+    } else {
+        let pids: [u32; 4] = [0u32; 4]
+        let pn: u32 = marrow.WorldRead.player_list(mut pids)
+        if pn > 0u32 { pids[0u64] } else { 0u32 }
+    }
+    if t == "artifacts" || t == "artifacts config" {
+        if target_pid != 0u32 {
+            let pkt: [u8; 2] = encode_s2c_open_config()
+            let _ = marrow.Net.send_player(target_pid, sl[0u64].ht.net_channel, pkt)
+        }
+        return
+    }
+    if t.starts_with("artifacts toggle ") && target_pid != 0u32 {
+        let arg: str = t[17u64..t.len()].trim()
+        if toggle_id_from_name(arg) is .Some(tid) {
+            let _ = apply_toggle(mut sl[0u64], target_pid, tid)
+        } else {
+            let _ = marrow.WorldWrite.send_player_message(target_pid, marrow.MSG_KIND_CHAT, "Unknown toggleable artifact: $arg")
+        }
+    }
+}
+
+/// Handles `accessories.events.v1` topic notifications (`SLOT_CHANGED` and `TOTEM_ACTIVATE`).
+pub fn on_service_call(
+    _caller_slot: u32,
+    _caller_caps: u64,
+    service_hash: u64,
+    op: u16,
+    req: [u8],
+) -> Vec<u8> needs { marrow.Core } {
+    if service_hash != marrow.service_hash("accessories.events.v1") {
+        return []
+    }
+    // Deny `accessories`'s vanilla Totem-of-Undying handler for `artifacts:chorus_totem`
+    // without claiming `LiveState` (zero re-entrancy risk); `on_living_death` applies Chorus Totem's
+    // exact clear-effects + random-teleport(32) + heal(healthRestored) behavior.
+    if op == ACC_EV_TOTEM_ACTIVATE {
+        if acc_decode_ev_totem(req) is .Some((_hi, _lo, ih, _mid)) {
+            if ih == prim.id_hash_full("artifacts:chorus_totem") {
+                return [0u8]
+            }
+        }
+        return []
+    }
+    if op == ACC_EV_SLOT_CHANGED {
+        let .Some((hi, lo)) = acc_decode_ev_slot_changed_uuid(req) else { return [] }
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            for i in 0u64..sl[0u64].players.len() {
+                if sl[0u64].players[i].uuid_hi == hi && sl[0u64].players[i].uuid_lo == lo {
+                    sl[0u64].players[i].equip_dirty = true
+                }
+            }
+            sl[0u64].client_render_dirty = true
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        }
+    }
+    []
+}
+
+// ---------------------------------------------------------------------------
+// Client hooks (networking, input, 3D wearables, HUD, tooltips, config screen)
+// ---------------------------------------------------------------------------
+
+/// Opens the local config screen when `/artifacts config` is invoked on the client.
+pub fn on_client_command() needs { marrow.Core, marrow.Ui } {
+    let ev: marrow.CommandEvent = marrow.current_command_event()
+    let raw: str = ev.text.trim()
+    let t: str = if raw.starts_with("/") { raw[1u64..raw.len()].clone() } else { raw }
+    if t != "artifacts config" { return }
+    marrow.Core.cancel_event()
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+        let cfg: Config = sl[0u64].config
+        config_screen_begin(mut sl[0u64].cfg_screen, cfg)
+    } else {
+        sl[0u64].pending_open_config_ticks = 6u8
+    }
+}
+
+/// Opens the native config screen when Mod Menu (or host) emits `SCREEN_EVENT_OPEN_CONFIG`.
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui } {
+    let .Some(ev) = marrow.Ui.screen_event() else { return }
+    if ev.kind != marrow.SCREEN_EVENT_OPEN_CONFIG { return }
+    let target: str = marrow.Core.command_text()
+    let is_self: bool = target.is_empty() || target == MOD_ID || ev.target_mod_hash == prim.id_hash_full(MOD_ID)
+    if !is_self { return }
+    let .Some(lease) = claim_state() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let flags: u32 = marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG
+    if marrow.Ui.open_local_screen_ex(CONFIG_SCREEN_ID, flags) {
+        let cfg: Config = sl[0u64].config
+        config_screen_begin(mut sl[0u64].cfg_screen, cfg)
+    }
+}
+
+/// Drains inbound `artifacts:s2c` packets on the client.
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let ch: u64 = sl[0u64].ht.net_channel
+    let buf: [u8; 1024] = [0u8; 1024]
+    let budget: u32 = 0u32
+    while budget < 64u32 {
+        budget += 1u32
+        let .Some((_sender, plen)) = marrow.Net.recv(ch, mut buf) else { break }
+        if plen.to_u64() > NET_MAX_BYTES { continue }
+        let .Some(pkt) = decode_s2c(buf[0u64..plen.to_u64()]) else { continue }
+        match pkt {
+            .PlayerState { disabled_toggles, swim_flying, swim_charge_permille, equipped_mask, cooldowns } => {
+                if sl[0u64].client_equipped_mask != equipped_mask {
+                    sl[0u64].client_render_dirty = true
+                }
+                sl[0u64].client_disabled_toggles = disabled_toggles
+                sl[0u64].client_swim_flying = swim_flying
+                sl[0u64].client_swim_charge_pm = swim_charge_permille
+                sl[0u64].client_equipped_mask = equipped_mask
+                sl[0u64].client_cooldowns = cooldowns
+            },
+            .ItemActivation { item_hash, meta_id } => {
+                let _ = marrow.Ui.display_item_activation(item_hash, meta_id)
+            },
+            .OpenConfig => {
+                if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+                    let cfg: Config = sl[0u64].config
+                    config_screen_begin(mut sl[0u64].cfg_screen, cfg)
+                } else {
+                    sl[0u64].pending_open_config_ticks = 6u8
+                }
+            },
+            .PlaySound { sound_hash, volume, pitch } => {
+                let _ = marrow.Ui.play_client_sound(sound_hash, 0u8, volume, pitch, true, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 })
+            },
+            .TrackEntity { started, entity_id, uuid_hi, uuid_lo } => {
+                if started {
+                    remember_client_wearer(mut sl[0u64], entity_id, uuid_hi, uuid_lo, false)
+                    sl[0u64].client_render_dirty = true
+                } else {
+                    forget_client_wearer(mut sl[0u64], entity_id)
+                }
+            },
+        }
+    }
+}
+
+/// Polls Escape (for closing the config screen) and toggle/flamingo keybinds.
+pub fn on_input() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Net } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let esc: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+    if esc && !sl[0u64].cli_prev_esc && sl[0u64].cfg_screen.open {
+        sl[0u64].cfg_screen.open = false
+        let _ = marrow.Ui.close_local_screen()
+    }
+    sl[0u64].cli_prev_esc = esc
+}
+
+/// Client tick: deferred config-screen open, Cloud in a Bottle & keybind input, cooldown decay, and 3D wearable sync.
+pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Gpu, marrow.Net } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    sl[0u64].client_tick += 1u64
+    let ctick: u64 = sl[0u64].client_tick
+
+    if sl[0u64].pending_open_config_ticks > 0u8 {
+        sl[0u64].pending_open_config_ticks -= 1u8
+        if marrow.Ui.open_local_screen(CONFIG_SCREEN_ID) {
+            let cfg: Config = sl[0u64].config
+            config_screen_begin(mut sl[0u64].cfg_screen, cfg)
+            sl[0u64].pending_open_config_ticks = 0u8
+        }
+    }
+
+    // Smoothly decrement client cooldown overlay counters between S2C refreshes.
+    for i in 0u64..sl[0u64].client_cooldowns.len() {
+        if sl[0u64].client_cooldowns[i].rem_ticks > 0u32 {
+            sl[0u64].client_cooldowns[i].rem_ticks -= 1u32
+        }
+    }
+
+    // Keybinds & Cloud in a Bottle double-jump input when no screen is open.
+    let screen_open: bool = marrow.Ui.gui_screen_open()
+    if !screen_open {
+        let kb_paths: [str; 5] = [KB_TOGGLE_SHRINKING, KB_TOGGLE_SINKING, KB_TOGGLE_NVG, KB_TOGGLE_SCARF, KB_TOGGLE_ATTRACTOR]
+        for ti in 0u64..5u64 {
+            let down: bool = marrow.Input.keybind_down(keybind_hash(kb_paths[ti]))
+            if down && !sl[0u64].cli_prev_toggle[ti] {
+                let pkt: [u8; 3] = encode_c2s_toggle(ti.to_u8())
+                let _ = marrow.Net.send_server(chan_c2s(), pkt)
+            }
+            sl[0u64].cli_prev_toggle[ti] = down
+        }
+
+        if marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) is .Some(pv) {
+            let on_ground: bool = (pv.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32
+            let in_water: bool = (pv.flags & marrow.PLAYER_FLAG_IN_WATER) != 0u32
+            let flying: bool = (pv.flags & marrow.PLAYER_FLAG_FLYING) != 0u32
+            let jump_down: bool = marrow.Input.action_down(marrow.ACTION_JUMP)
+            let has_sinking: bool = (sl[0u64].client_equipped_mask & item_bit(IT_CHARM_OF_SINKING)) != 0u64
+            if on_ground && (!in_water || has_sinking) {
+                sl[0u64].cli_released_jump = false
+                sl[0u64].cli_can_double_jump = true
+            } else if !jump_down {
+                sl[0u64].cli_released_jump = true
+            } else if !flying && sl[0u64].cli_can_double_jump && sl[0u64].cli_released_jump {
+                sl[0u64].cli_can_double_jump = false
+                if (sl[0u64].client_equipped_mask & item_bit(IT_CLOUD_IN_A_BOTTLE)) != 0u64 {
+                    let pkt: [u8; 2] = encode_c2s_double_jump()
+                    let _ = marrow.Net.send_server(chan_c2s(), pkt)
+                }
+            }
+
+            // Helium Flamingo activate key (falls back to Sprint when unbound, matching upstream).
+            let flam_down: bool = marrow.Input.keybind_down(keybind_hash(KB_HELIUM_FLAMINGO))
+                || (!on_ground && marrow.Input.action_down(marrow.ACTION_SPRINT))
+            if flam_down && !sl[0u64].cli_prev_flamingo && !on_ground && !flying
+                && (sl[0u64].client_equipped_mask & item_bit(IT_HELIUM_FLAMINGO)) != 0u64
+            {
+                let pkt: [u8; 3] = encode_c2s_swim_flying(!sl[0u64].client_swim_flying)
+                let _ = marrow.Net.send_server(chan_c2s(), pkt)
+            }
+            sl[0u64].cli_prev_flamingo = flam_down
+        }
+    }
+
+    // Flush cleared entity attachments.
+    while !sl[0u64].client_clear_eids.is_empty() {
+        let .Ok { value: ceid } = try sl[0u64].client_clear_eids.pop() else { break }
+        let _ = marrow.Gpu.entity_attachments_clear(live_entity_id(ceid))
+    }
+
+    // Register all mirrored players (including local player) as tracked wearers.
+    let pbuf: [u32; 64] = [0u32; 64]
+    let pn: u32 = marrow.WorldRead.player_list(mut pbuf)
+    let plim: u64 = if pn.to_u64() < 64u64 { pn.to_u64() } else { 64u64 }
+    for i in 0u64..plim {
+        let pid: u32 = pbuf[i]
+        if pid != 0u32 {
+            if marrow.WorldRead.player_uuid(pid) is .Some((hi, lo)) {
+                remember_client_wearer(mut sl[0u64], pid, hi, lo, true)
+            }
+        }
+    }
+
+    // Rebuild 3D wearable attachments when dirty or every 4 ticks (drives scarf/cloud/warp animation).
+    if sl[0u64].client_render_dirty || (ctick % 4u64) == 0u64 {
+        let was_ready: bool = sl[0u64].wearable_metas.ready
+        let metas_ok: bool = !sl[0u64].client_wearers.is_empty() && ensure_wearable_metas(mut sl[0u64].wearable_metas)
+        if metas_ok && !was_ready {
+            let wid0: u32 = sl[0u64].wearable_metas.ids[0u64]
+            marrow.Core.log(.Info, "[Artifacts] Interned $PART_META_COUNT 3D wearable custom_model_data patches (w=$wid0)")
+        }
+        if metas_ok {
+            sl[0u64].client_render_dirty = false
+            let ht: HashTable = sl[0u64].ht
+            let cfg: Config = sl[0u64].config
+            let cache: WearableMetaCache = sl[0u64].wearable_metas
+            for wi in 0u64..sl[0u64].client_wearers.len() {
+                let tw: TrackedWearer = sl[0u64].client_wearers[wi]
+                let eid: ai.EntityId = live_entity_id(tw.entity_id)
+                let ok: bool = acc_query_equipped(ht.svc_accessories, tw.uuid_hi, tw.uuid_lo, true, mut sl[0u64].scratch_entries)
+                if !ok {
+                    if tw.had_attachments {
+                        let _ = marrow.Gpu.entity_attachments_clear(eid)
+                        sl[0u64].client_wearers[wi].had_attachments = false
+                    }
+                    continue
+                }
+                let is_invis: bool = match marrow.WorldRead.entity_get(eid) {
+                    .Some(inf) => (inf.flags & marrow.ENTITY_FLAG_INVISIBLE) != 0u32,
+                    .None => false,
+                }
+                let has_boots: bool = if tw.is_player {
+                    marrow.WorldRead.player_slot_get(tw.entity_id, 36u16).amount > 0i64
+                } else {
+                    false
+                }
+                let left_h: bool = if tw.is_player {
+                    match marrow.WorldRead.player_vitals(tw.entity_id) {
+                        .Some(pv) => (pv.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32,
+                        .None => false,
+                    }
+                } else {
+                    false
+                }
+                st_build_atts(mut sl[0u64], ht, cache, cfg, tw.is_player, is_invis, has_boots, left_h, ctick)
+                if sl[0u64].scratch_atts.is_empty() {
+                    if tw.had_attachments {
+                        let _ = marrow.Gpu.entity_attachments_clear(eid)
+                        sl[0u64].client_wearers[wi].had_attachments = false
+                    }
+                } else if marrow.Gpu.entity_attachments_set(eid, sl[0u64].scratch_atts.view_of()) {
+                    sl[0u64].client_wearers[wi].had_attachments = true
+                }
+            }
+        }
+    }
+}
+
+/// Renders the cooldown overlay and Helium Flamingo charge meter in their vanilla HUD strata.
+pub fn on_hud_phase() needs { marrow.Core, marrow.Ui, marrow.WorldRead } {
+    let .Some(ctx) = marrow.Ui.hud_phase_context() else { return }
+    if ctx.phase != marrow.HUD_PHASE_POST_HOTBAR_DECORATIONS && ctx.phase != marrow.HUD_PHASE_POST_AIR {
+        return
+    }
+    let .Some(bars) = marrow.Ui.hud_bars() else { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if ctx.phase == marrow.HUD_PHASE_POST_HOTBAR_DECORATIONS {
+        render_cooldown_overlay(sl[0u64].config, sl[0u64].ht, bars, sl[0u64].client_equipped_mask, sl[0u64].client_cooldowns.view_of())
+    } else {
+        let air_vis: bool = match marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) {
+            .Some(pv) => pv.air < pv.max_air || (pv.flags & marrow.PLAYER_FLAG_IN_WATER) != 0u32,
+            .None => false,
+        }
+        let hs: HudState = sl[0u64].hud
+        let cfg: Config = sl[0u64].config
+        let ht: HashTable = sl[0u64].ht
+        let em: u64 = sl[0u64].client_equipped_mask
+        let sf: bool = sl[0u64].client_swim_flying
+        let sc: u16 = sl[0u64].client_swim_charge_pm
+        render_flamingo_overlay(mut hs, cfg, ht, bars, em, sf, sc, air_vis)
+        sl[0u64].hud = hs
+    }
+}
+
+/// Draws the native Artifacts config screen when `CONFIG_SCREEN_ID` is open.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    if !sl[0u64].cfg_screen.open { return }
+    if !marrow.Ui.gui_screen_open() || marrow.Ui.gui_screen_id() != CONFIG_SCREEN_ID.to_u32() {
+        sl[0u64].cfg_screen.open = false
+        return
+    }
+    let ht: HashTable = sl[0u64].ht
+    render_config_screen(mut sl[0u64].cfg_screen, ht)
+    if sl[0u64].cfg_screen.want_save {
+        let next: Config = config_sanitize(sl[0u64].cfg_screen.draft)
+        sl[0u64].config = next
+        sl[0u64].cfg_rev += 1u64
+        sl[0u64].client_render_dirty = true
+        config_save(next)
+        sl[0u64].cfg_screen.open = false
+        sl[0u64].cfg_screen.want_save = false
+        let _ = marrow.Ui.close_local_screen()
+    } else if sl[0u64].cfg_screen.want_cancel {
+        sl[0u64].cfg_screen.open = false
+        sl[0u64].cfg_screen.want_cancel = false
+        let _ = marrow.Ui.close_local_screen()
+    }
+}
+
+/// Appends config-aware ability and attribute lines to artifact tooltips.
+pub fn on_item_tooltip() needs { marrow.Core, marrow.Ui, marrow.WorldRead } {
+    let .Some(ctx) = marrow.Ui.tooltip_context() else { return }
+    if ctx.kind != marrow.TOOLTIP_KIND_LINES { return }
+    if (ctx.flags & marrow.TOOLTIP_FLAG_HIDE_TOOLTIP) != 0u32 { return }
+    if ctx.item_hash == 0u64 || ctx.meta_id == marrow.META_ID_INVALID { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let idx: u8 = catalog_find(sl[0u64].ht, ctx.item_hash)
+    if idx == ITEM_NONE { return }
+    let is_broken: bool = match marrow.WorldRead.item_details_for(ctx.item_hash, ctx.meta_id) {
+        .Some(d) => d.max_damage > 0u32 && d.damage + 1u32 >= d.max_damage,
+        .None => false,
+    }
+    let has_acc: bool = marrow.Core.service_exists(sl[0u64].ht.svc_accessories)
+    emit_artifact_tooltip(sl[0u64].config, idx, sl[0u64].client_disabled_toggles, is_broken, has_acc)
+}
+
+priv fn st_on_combat(
+    mut st: LiveState,
+    ht: HashTable,
+    cfg: Config,
+    tick: u64,
+    ci: marrow.CombatEventInfo,
+) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let rng_loc: Rng = st.rng
+    let players: Vec<PlayerState> = std.mem.take<Vec<PlayerState>>(mut st.players)
+    let mimics: Vec<MimicState> = std.mem.take<Vec<MimicState>>(mut st.mimics)
+    handle_combat_damage(mut players, mut mimics, ht, cfg, tick, ci, mut rng_loc)
+    st.players = move players
+    st.mimics = move mimics
+    st.rng = rng_loc
+}
+
+priv fn st_build_atts(
+    mut st: LiveState,
+    ht: HashTable,
+    cache: WearableMetaCache,
+    cfg: Config,
+    is_player: bool,
+    is_invis: bool,
+    has_boots: bool,
+    left_h: bool,
+    ctick: u64,
+) {
+    let atts: Vec<marrow.EntityAttachment> = std.mem.take<Vec<marrow.EntityAttachment>>(mut st.scratch_atts)
+    build_wearable_attachments(ht, cache, cfg, st.scratch_entries.view_of(), is_player, is_invis, has_boots, left_h, ctick, mut atts)
+    st.scratch_atts = move atts
+}

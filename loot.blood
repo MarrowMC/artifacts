@@ -1,0 +1,494 @@
+namespace artifacts
+
+// Exact upstream Artifacts 15.1.3 loot-table injections, archaeology replacements,
+// cow/mooshroom Everlasting Beef drops, Mimic/campsite artifact rolls, mob
+// equipment pools, and Pickaxe Heater raw-ore auto-smelting.
+
+/// Sentinel entry representing the `artifacts:items/drinking_hat` sub-table (3:1 plastic:novelty).
+pub const LOOT_REF_DRINKING_HAT: u8 = 250u8
+/// Sentinel entry representing the `artifacts:artifact` master weighted pool.
+pub const LOOT_REF_ANY_ARTIFACT: u8 = 251u8
+
+/// One weighted entry inside an artifact loot pool.
+@derive(Copy, Eq)
+pub struct LootEntry {
+    /// Item index (`1..=48`) or `LOOT_REF_*`.
+    pub target: u8
+    /// Positive integer weight.
+    pub weight: u16
+}
+
+/// One vanilla loot-table injection rule (chest or archaeology).
+pub struct LootRule {
+    /// `xxh64("minecraft:...", 0)` of the target loot table.
+    pub table_hash: u64
+    /// `true` for archaeology (replaces the single brushed item with `archaeologyChance`).
+    pub is_archaeology: bool
+    /// Default chest probability before `artifactRarity` adjustment.
+    pub default_prob: f64
+    /// Weighted candidate entries.
+    pub entries: Vec<LootEntry>
+}
+
+/// Precomputed loot-table injection registry.
+pub struct LootRegistry {
+    /// All 30 vanilla chest rules + 5 archaeology rules.
+    pub rules: Vec<LootRule>
+    /// `xxh64("minecraft:entities/cow", 0)`.
+    pub tbl_cow: u64
+    /// `xxh64("minecraft:entities/mooshroom", 0)`.
+    pub tbl_mooshroom: u64
+    /// `xxh64("artifacts:entities/mimic", 0)`.
+    pub tbl_mimic: u64
+    /// `xxh64("artifacts:chests/campsite_chest", 0)`.
+    pub tbl_campsite_chest: u64
+    /// `xxh64("artifacts:artifact", 0)`.
+    pub tbl_artifact: u64
+}
+
+/// Computes upstream `ArtifactRarityAdjustedChance`: `p / (p + r - r * p)`, or `0.0` when `r > 9999`.
+@budget(max_heap_allocs: 0)
+pub fn adjusted_loot_chance(default_prob: f64, artifact_rarity: f64) -> f64 {
+    if !std.f64.is_finite(default_prob) || !std.f64.is_finite(artifact_rarity) { return 0.0f64 }
+    if artifact_rarity > 9999.0f64 || default_prob <= 0.0f64 { return 0.0f64 }
+    let p: f64 = if default_prob > 1.0f64 { 1.0f64 } else { default_prob }
+    let r: f64 = if artifact_rarity < 0.0f64 { 0.0f64 } else { artifact_rarity }
+    let denom: f64 = p + r - r * p
+    if denom <= 0.0f64 { return 0.0f64 }
+    let out: f64 = p / denom
+    if out > 1.0f64 { 1.0f64 } else if out < 0.0f64 { 0.0f64 } else { out }
+}
+
+/// Rolls the `artifacts:items/drinking_hat` sub-table (3 plastic : 1 novelty), respecting `generateAsLoot`.
+@budget(max_heap_allocs: 0)
+pub fn roll_drinking_hat(cfg: Config, mut rng: Rng) -> u8 {
+    let pick: u32 = rng_next_u32(mut rng, 4u32)
+    let idx: u8 = if pick < 3u32 { IT_PLASTIC_DRINKING_HAT } else { IT_NOVELTY_DRINKING_HAT }
+    if config_can_generate(cfg, idx) { idx } else { ITEM_NONE }
+}
+
+/// Returns the weight of item `idx` inside `artifacts:artifact` (0 when not in the master pool).
+@budget(max_heap_allocs: 0)
+pub fn master_artifact_weight(idx: u8) -> u16 {
+    if idx == IT_MIMIC_SPAWN_EGG || idx == IT_ETERNAL_STEAK { 0u16 }
+    else if idx == IT_PLASTIC_DRINKING_HAT || idx == IT_NOVELTY_DRINKING_HAT { 0u16 } // handled via LOOT_REF_DRINKING_HAT (8)
+    else if idx == IT_UMBRELLA || idx == IT_WHOOPEE_CUSHION { 5u16 }
+    else if idx == IT_HELIUM_FLAMINGO { 4u16 }
+    else if idx == IT_EVERLASTING_BEEF { 2u16 }
+    else if idx.to_u64() < ITEM_COUNT { 8u16 }
+    else { 0u16 }
+}
+
+/// Rolls one item from the upstream `artifacts:artifact` master table, skipping disabled `generateAsLoot` entries.
+@budget(max_heap_allocs: 0)
+pub fn roll_master_artifact(cfg: Config, mut rng: Rng) -> u8 {
+    let total: u32 = 0u32
+    let i: u64 = 1u64
+    while i < ITEM_COUNT {
+        let idx: u8 = i.to_u8()
+        let w: u16 = master_artifact_weight(idx)
+        if w > 0u16 && config_can_generate(cfg, idx) {
+            total += w.to_u32()
+        }
+        i += 1u64
+    }
+    let drink_ok: bool = config_can_generate(cfg, IT_PLASTIC_DRINKING_HAT) || config_can_generate(cfg, IT_NOVELTY_DRINKING_HAT)
+    if drink_ok { total += 8u32 }
+    if total == 0u32 { return ITEM_NONE }
+
+    let r: u32 = rng_next_u32(mut rng, total)
+    let acc: u32 = 0u32
+    let j: u64 = 1u64
+    while j < ITEM_COUNT {
+        let idx: u8 = j.to_u8()
+        let w: u16 = master_artifact_weight(idx)
+        if w > 0u16 && config_can_generate(cfg, idx) {
+            acc += w.to_u32()
+            if r < acc { return idx }
+        }
+        j += 1u64
+    }
+    if drink_ok {
+        let p_ok: bool = config_can_generate(cfg, IT_PLASTIC_DRINKING_HAT)
+        let n_ok: bool = config_can_generate(cfg, IT_NOVELTY_DRINKING_HAT)
+        if p_ok && n_ok { return roll_drinking_hat(cfg, mut rng) }
+        if p_ok { return IT_PLASTIC_DRINKING_HAT }
+        return IT_NOVELTY_DRINKING_HAT
+    }
+    ITEM_NONE
+}
+
+/// Rolls one entry from `entries`, resolving `LOOT_REF_*` and returning `ITEM_NONE` if disabled by `generateAsLoot`.
+@budget(max_heap_allocs: 0)
+pub fn roll_loot_entries(cfg: Config, entries: [LootEntry], mut rng: Rng) -> u8 {
+    let total: u32 = 0u32
+    let i: u64 = 0u64
+    while i < entries.len() {
+        total += entries[i].weight.to_u32()
+        i += 1u64
+    }
+    if total == 0u32 { return ITEM_NONE }
+    let r: u32 = rng_next_u32(mut rng, total)
+    let acc: u32 = 0u32
+    let j: u64 = 0u64
+    while j < entries.len() {
+        acc += entries[j].weight.to_u32()
+        if r < acc {
+            let t: u8 = entries[j].target
+            if t == LOOT_REF_DRINKING_HAT {
+                return roll_drinking_hat(cfg, mut rng)
+            } else if t == LOOT_REF_ANY_ARTIFACT {
+                return roll_master_artifact(cfg, mut rng)
+            } else if config_can_generate(cfg, t) {
+                return t
+            } else {
+                return ITEM_NONE
+            }
+        }
+        j += 1u64
+    }
+    ITEM_NONE
+}
+
+/// Rolls the upstream `entity_equipment/<mob>` pool for a supported humanoid `entity_type_hash`.
+pub fn roll_mob_equipment(cfg: Config, entity_type_hash: u64, mut rng: Rng) -> u8 {
+    if entity_type_hash == prim.id_hash_full("minecraft:bogged") {
+        let es: [LootEntry; 2] = [le(IT_ANTIDOTE_VESSEL, 1u16), le(IT_ROOTED_BOOTS, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:drowned") {
+        let es: [LootEntry; 2] = [le(IT_SNORKEL, 1u16), le(IT_FLIPPERS, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:husk") {
+        let es: [LootEntry; 2] = [le(IT_VAMPIRIC_GLOVE, 1u16), le(IT_THORN_PENDANT, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:parched") {
+        let es: [LootEntry; 2] = [le(IT_PANIC_NECKLACE, 1u16), le(IT_PICKAXE_HEATER, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:piglin_brute") {
+        let es: [LootEntry; 2] = [le(IT_ONION_RING, 1u16), le(IT_STRIDER_SHOES, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:piglin") || entity_type_hash == prim.id_hash_full("minecraft:zombified_piglin") {
+        let es: [LootEntry; 3] = [le(IT_GOLDEN_HOOK, 1u16), le(IT_UNIVERSAL_ATTRACTOR, 1u16), le(IT_OBSIDIAN_SKULL, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:skeleton") {
+        let es: [LootEntry; 3] = [le(IT_NIGHT_VISION_GOGGLES, 1u16), le(LOOT_REF_DRINKING_HAT, 1u16), le(IT_FLAME_PENDANT, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:stray") {
+        let es: [LootEntry; 2] = [le(IT_SNOWSHOES, 1u16), le(IT_STEADFAST_SPIKES, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:wither_skeleton") {
+        let es: [LootEntry; 2] = [le(IT_FIRE_GAUNTLET, 1u16), le(IT_ANTIDOTE_VESSEL, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else if entity_type_hash == prim.id_hash_full("minecraft:zombie") {
+        let es: [LootEntry; 3] = [le(IT_COWBOY_HAT, 1u16), le(IT_BUNNY_HOPPERS, 1u16), le(IT_SCARF_OF_INVISIBILITY, 1u16)]
+        roll_loot_entries(cfg, es, mut rng)
+    } else {
+        ITEM_NONE
+    }
+}
+
+/// Returns `(smelted_ingot_hash, xp_per_stack)` for a vanilla raw-material item, or `(0, 0.0)`.
+@budget(max_heap_allocs: 0)
+pub fn pickaxe_heater_smelt(ht: HashTable, item_hash: u64) -> (u64, f64) {
+    if item_hash == ht.raw_iron { (ht.iron_ingot, 0.7f64) }
+    else if item_hash == ht.raw_copper { (ht.copper_ingot, 0.7f64) }
+    else if item_hash == ht.raw_gold { (ht.gold_ingot, 1.0f64) }
+    else { (0u64, 0.0f64) }
+}
+
+/// Converts fractional smelting XP into an integer orb amount matching upstream `ArtifactHooks.getExperience`.
+@budget(max_heap_allocs: 0)
+pub fn roll_smelt_xp(xp: f64, mut rng: Rng) -> i32 {
+    if !std.f64.is_finite(xp) || xp <= 0.0f64 { return 0i32 }
+    let base: f64 = std.f64.floor(xp)
+    let frac: f64 = xp - base
+    let out: i32 = base.to_i32()
+    if frac > 0.0f64 && rng_f64(mut rng) < frac { out + 1i32 } else { out }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn le(target: u8, weight: u16) -> LootEntry {
+    LootEntry { target, weight }
+}
+
+priv fn add_chest(mut rules: Vec<LootRule>, id: str, prob: f64, move entries: Vec<LootEntry>) {
+    rules.push(LootRule {
+        table_hash: prim.id_hash_full(id)
+        is_archaeology: false
+        default_prob: prob
+        entries: move entries
+    })
+}
+
+priv fn add_arch(mut rules: Vec<LootRule>, id: str, move entries: Vec<LootEntry>) {
+    rules.push(LootRule {
+        table_hash: prim.id_hash_full(id)
+        is_archaeology: true
+        default_prob: 0.0f64
+        entries: move entries
+    })
+}
+
+/// Builds the complete 35-rule (30 chest + 5 archaeology) `LootRegistry`.
+pub fn loot_registry_new() -> LootRegistry {
+    let rules: Vec<LootRule> = Vec.with_capacity<LootRule>(35u64)
+
+    // 5 archaeology tables
+    add_arch(mut rules, "minecraft:archaeology/desert_pyramid", [
+        le(IT_COWBOY_HAT, 1u16), le(IT_OBSIDIAN_SKULL, 1u16), le(IT_SNORKEL, 1u16),
+        le(IT_POWER_GLOVE, 1u16), le(IT_KITTY_SLIPPERS, 1u16), le(IT_NIGHT_VISION_GOGGLES, 1u16),
+        le(IT_SHOCK_PENDANT, 1u16),
+    ])
+    add_arch(mut rules, "minecraft:archaeology/desert_well", [
+        le(IT_CHARM_OF_SINKING, 1u16), le(IT_UNIVERSAL_ATTRACTOR, 1u16), le(IT_SUPERSTITIOUS_HAT, 1u16),
+        le(IT_UMBRELLA, 1u16), le(IT_WARP_DRIVE, 1u16), le(LOOT_REF_DRINKING_HAT, 1u16),
+    ])
+    add_arch(mut rules, "minecraft:archaeology/ocean_ruin_cold", [
+        le(IT_LUCKY_SCARF, 1u16), le(IT_FIRE_GAUNTLET, 1u16), le(IT_ANGLERS_HAT, 1u16),
+        le(IT_DIGGING_CLAWS, 1u16), le(IT_ANTIDOTE_VESSEL, 1u16), le(IT_WITHERED_BRACELET, 1u16),
+    ])
+    add_arch(mut rules, "minecraft:archaeology/ocean_ruin_warm", [
+        le(IT_AQUA_DASHERS, 1u16), le(IT_ONION_RING, 1u16), le(IT_RUNNING_SHOES, 1u16),
+        le(IT_BUNNY_HOPPERS, 1u16), le(IT_VAMPIRIC_GLOVE, 1u16), le(IT_STRIDER_SHOES, 1u16),
+    ])
+    add_arch(mut rules, "minecraft:archaeology/trail_ruins_rare", [
+        le(IT_ROOTED_BOOTS, 1u16), le(IT_PICKAXE_HEATER, 1u16), le(IT_AQUA_DASHERS, 1u16),
+        le(IT_SNOWSHOES, 1u16), le(IT_STEADFAST_SPIKES, 1u16), le(IT_VILLAGER_HAT, 1u16),
+        le(IT_CLOUD_IN_A_BOTTLE, 1u16), le(IT_FERAL_CLAWS, 1u16), le(IT_POCKET_PISTON, 1u16),
+        le(IT_WHOOPEE_CUSHION, 1u16), le(IT_FLAME_PENDANT, 1u16), le(IT_THORN_PENDANT, 1u16),
+        le(IT_CHARM_OF_SHRINKING, 1u16),
+    ])
+
+    // 30 vanilla chest tables
+    add_chest(mut rules, "minecraft:chests/abandoned_mineshaft", 0.3f64, [
+        le(IT_ONION_RING, 2u16), le(IT_NIGHT_VISION_GOGGLES, 1u16), le(IT_PANIC_NECKLACE, 1u16),
+        le(IT_OBSIDIAN_SKULL, 1u16), le(IT_SUPERSTITIOUS_HAT, 1u16), le(IT_DIGGING_CLAWS, 1u16),
+        le(IT_CLOUD_IN_A_BOTTLE, 1u16), le(IT_VAMPIRIC_GLOVE, 1u16), le(IT_AQUA_DASHERS, 1u16),
+        le(IT_PICKAXE_HEATER, 1u16), le(LOOT_REF_DRINKING_HAT, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/ancient_city_ice_box", 0.2f64, [le(IT_SNOWSHOES, 1u16)])
+    add_chest(mut rules, "minecraft:chests/ancient_city", 0.15f64, [
+        le(IT_ROOTED_BOOTS, 1u16), le(IT_PICKAXE_HEATER, 1u16), le(IT_ONION_RING, 1u16),
+        le(IT_AQUA_DASHERS, 1u16), le(IT_CHARM_OF_SINKING, 1u16), le(IT_SHOCK_PENDANT, 1u16),
+        le(IT_HELIUM_FLAMINGO, 1u16), le(IT_WARP_DRIVE, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/bastion_hoglin_stable", 0.25f64, [
+        le(LOOT_REF_ANY_ARTIFACT, 5u16), le(IT_BUNNY_HOPPERS, 3u16), le(IT_FLAME_PENDANT, 3u16),
+        le(IT_COWBOY_HAT, 3u16), le(IT_PICKAXE_HEATER, 3u16), le(IT_WITHERED_BRACELET, 3u16),
+        le(IT_EVERLASTING_BEEF, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/bastion_treasure", 0.65f64, [
+        le(LOOT_REF_ANY_ARTIFACT, 6u16), le(IT_GOLDEN_HOOK, 3u16), le(IT_CROSS_NECKLACE, 3u16),
+        le(IT_FIRE_GAUNTLET, 2u16), le(IT_STEADFAST_SPIKES, 1u16), le(IT_PANIC_NECKLACE, 1u16),
+        le(IT_CRYSTAL_HEART, 1u16), le(IT_ANTIDOTE_VESSEL, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/buried_treasure", 0.25f64, [
+        le(IT_SNORKEL, 5u16), le(IT_FLIPPERS, 5u16), le(IT_UMBRELLA, 5u16), le(IT_GOLDEN_HOOK, 5u16),
+        le(IT_FERAL_CLAWS, 3u16), le(IT_DIGGING_CLAWS, 3u16), le(IT_KITTY_SLIPPERS, 3u16),
+        le(IT_BUNNY_HOPPERS, 3u16), le(IT_LUCKY_SCARF, 3u16), le(IT_AQUA_DASHERS, 3u16),
+        le(IT_ANGLERS_HAT, 3u16), le(LOOT_REF_DRINKING_HAT, 3u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/desert_pyramid", 0.2f64, [
+        le(IT_FLAME_PENDANT, 2u16), le(IT_THORN_PENDANT, 2u16), le(IT_WHOOPEE_CUSHION, 2u16),
+        le(IT_CHARM_OF_SINKING, 2u16), le(IT_SHOCK_PENDANT, 1u16), le(IT_UMBRELLA, 1u16),
+        le(IT_SCARF_OF_INVISIBILITY, 1u16), le(IT_UNIVERSAL_ATTRACTOR, 1u16),
+        le(IT_VAMPIRIC_GLOVE, 1u16), le(IT_ONION_RING, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/end_city_treasure", 0.3f64, [
+        le(IT_CHORUS_TOTEM, 6u16), le(IT_HELIUM_FLAMINGO, 4u16), le(IT_WARP_DRIVE, 2u16),
+        le(IT_CRYSTAL_HEART, 1u16), le(IT_CLOUD_IN_A_BOTTLE, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/igloo_chest", 0.3f64, [
+        le(IT_SNOWSHOES, 2u16), le(IT_VILLAGER_HAT, 1u16), le(IT_LUCKY_SCARF, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/jungle_temple", 0.35f64, [
+        le(IT_KITTY_SLIPPERS, 2u16), le(IT_ROOTED_BOOTS, 2u16), le(IT_BUNNY_HOPPERS, 1u16),
+        le(IT_ANGLERS_HAT, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/nether_bridge", 0.15f64, [
+        le(IT_CROSS_NECKLACE, 1u16), le(IT_NIGHT_VISION_GOGGLES, 1u16), le(IT_POCKET_PISTON, 1u16),
+        le(IT_RUNNING_SHOES, 1u16), le(IT_COWBOY_HAT, 1u16), le(IT_CHARM_OF_SHRINKING, 1u16),
+        le(IT_STRIDER_SHOES, 1u16), le(IT_WITHERED_BRACELET, 1u16), le(LOOT_REF_DRINKING_HAT, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/pillager_outpost", 0.25f64, [
+        le(IT_PANIC_NECKLACE, 1u16), le(IT_POCKET_PISTON, 1u16), le(IT_STEADFAST_SPIKES, 1u16),
+        le(IT_POWER_GLOVE, 1u16), le(IT_CROSS_NECKLACE, 1u16), le(IT_SCARF_OF_INVISIBILITY, 1u16),
+        le(IT_CRYSTAL_HEART, 1u16), le(IT_CLOUD_IN_A_BOTTLE, 1u16), le(IT_SUPERSTITIOUS_HAT, 1u16),
+        le(IT_ROOTED_BOOTS, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/ruined_portal", 0.15f64, [
+        le(IT_NIGHT_VISION_GOGGLES, 1u16), le(IT_THORN_PENDANT, 1u16), le(IT_FIRE_GAUNTLET, 1u16),
+        le(IT_POWER_GLOVE, 1u16), le(IT_UNIVERSAL_ATTRACTOR, 1u16), le(IT_OBSIDIAN_SKULL, 1u16),
+        le(IT_LUCKY_SCARF, 1u16), le(IT_COWBOY_HAT, 1u16), le(IT_CHARM_OF_SHRINKING, 1u16),
+        le(IT_STRIDER_SHOES, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/shipwreck_treasure", 0.15f64, [
+        le(IT_GOLDEN_HOOK, 3u16), le(IT_SNORKEL, 1u16), le(IT_FLIPPERS, 1u16),
+        le(IT_SCARF_OF_INVISIBILITY, 1u16), le(IT_STEADFAST_SPIKES, 1u16), le(IT_UNIVERSAL_ATTRACTOR, 1u16),
+        le(IT_FERAL_CLAWS, 1u16), le(IT_NIGHT_VISION_GOGGLES, 1u16), le(IT_OBSIDIAN_SKULL, 1u16),
+        le(IT_RUNNING_SHOES, 1u16), le(IT_CHARM_OF_SINKING, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/simple_dungeon", 0.15f64, [
+        le(IT_CHARM_OF_SHRINKING, 1u16), le(IT_WARP_DRIVE, 1u16), le(IT_WITHERED_BRACELET, 1u16),
+        le(IT_STRIDER_SHOES, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/spawn_bonus_chest", 1.0f64, [le(IT_WHOOPEE_CUSHION, 1u16)])
+    add_chest(mut rules, "minecraft:chests/stronghold_corridor", 0.3f64, [
+        le(IT_POWER_GLOVE, 1u16), le(IT_ANTIDOTE_VESSEL, 1u16), le(IT_SUPERSTITIOUS_HAT, 1u16),
+        le(IT_LUCKY_SCARF, 1u16), le(IT_AQUA_DASHERS, 1u16), le(IT_HELIUM_FLAMINGO, 1u16),
+        le(IT_ROOTED_BOOTS, 1u16), le(IT_PICKAXE_HEATER, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/underwater_ruin_big", 0.45f64, [
+        le(IT_SNORKEL, 3u16), le(IT_FLIPPERS, 3u16), le(IT_SUPERSTITIOUS_HAT, 1u16),
+        le(IT_LUCKY_SCARF, 1u16), le(IT_FIRE_GAUNTLET, 1u16), le(IT_CROSS_NECKLACE, 1u16),
+        le(IT_POWER_GLOVE, 1u16), le(IT_CLOUD_IN_A_BOTTLE, 1u16), le(IT_ANGLERS_HAT, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_armorer", 0.1f64, [
+        le(IT_STEADFAST_SPIKES, 1u16), le(IT_SUPERSTITIOUS_HAT, 1u16), le(IT_RUNNING_SHOES, 1u16),
+        le(IT_VAMPIRIC_GLOVE, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_butcher", 0.05f64, [le(IT_EVERLASTING_BEEF, 1u16)])
+    add_chest(mut rules, "minecraft:chests/village/village_desert_house", 0.05f64, [le(IT_VILLAGER_HAT, 1u16)])
+    add_chest(mut rules, "minecraft:chests/village/village_plains_house", 0.05f64, [le(IT_VILLAGER_HAT, 1u16)])
+    add_chest(mut rules, "minecraft:chests/village/village_savanna_house", 0.05f64, [le(IT_VILLAGER_HAT, 1u16)])
+    add_chest(mut rules, "minecraft:chests/village/village_snowy_house", 0.08f64, [
+        le(IT_VILLAGER_HAT, 1u16), le(IT_SNOWSHOES, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_taiga_house", 0.08f64, [
+        le(IT_VILLAGER_HAT, 1u16), le(IT_SNOWSHOES, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_tannery", 0.2f64, [
+        le(IT_UMBRELLA, 3u16), le(IT_WHOOPEE_CUSHION, 2u16), le(IT_KITTY_SLIPPERS, 1u16),
+        le(IT_BUNNY_HOPPERS, 1u16), le(IT_SCARF_OF_INVISIBILITY, 1u16), le(IT_ANGLERS_HAT, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_temple", 0.2f64, [
+        le(IT_CROSS_NECKLACE, 1u16), le(IT_ANTIDOTE_VESSEL, 1u16), le(IT_CHARM_OF_SINKING, 1u16),
+        le(IT_WARP_DRIVE, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_toolsmith", 0.15f64, [
+        le(IT_DIGGING_CLAWS, 1u16), le(IT_POCKET_PISTON, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/village/village_weaponsmith", 0.1f64, [
+        le(IT_FERAL_CLAWS, 2u16), le(IT_CHARM_OF_SHRINKING, 1u16),
+    ])
+    add_chest(mut rules, "minecraft:chests/woodland_mansion", 0.4f64, [
+        le(IT_CHORUS_TOTEM, 2u16), le(LOOT_REF_ANY_ARTIFACT, 1u16),
+    ])
+
+    LootRegistry {
+        rules: move rules
+        tbl_cow: prim.id_hash_full("minecraft:entities/cow")
+        tbl_mooshroom: prim.id_hash_full("minecraft:entities/mooshroom")
+        tbl_mimic: prim.id_hash_full("artifacts:entities/mimic")
+        tbl_campsite_chest: prim.id_hash_full("artifacts:chests/campsite_chest")
+        tbl_artifact: prim.id_hash_full("artifacts:artifact")
+    }
+}
+
+/// Applies chest, archaeology, cow/mooshroom, mimic, campsite, and Pickaxe Heater edits during `HOOK_LOOT_MODIFY`.
+pub fn apply_loot_modify(
+    reg: LootRegistry,
+    ht: HashTable,
+    cfg: Config,
+    info: marrow.LootContextInfo,
+    breaker_has_heater: bool,
+    mut rng: Rng,
+) needs { marrow.WorldWrite } {
+    // 1. Mimic & master artifact table: enforce live per-item `generateAsLoot` and exact single drop.
+    if info.table_hash == reg.tbl_mimic || info.table_hash == reg.tbl_artifact {
+        let _ = marrow.loot_clear()
+        let picked: u8 = roll_master_artifact(cfg, mut rng)
+        if picked != ITEM_NONE {
+            let _ = marrow.loot_add(ht.items[picked.to_u64()], 1u32, 0u32)
+        }
+        return
+    }
+
+    // 2. Campsite chest bonus artifact pool (default probability 0.15, rarity-adjusted).
+    if info.table_hash == reg.tbl_campsite_chest {
+        let p: f64 = adjusted_loot_chance(0.15f64, cfg.general.artifact_rarity)
+        if rng_f64(mut rng) < p {
+            let picked: u8 = roll_master_artifact(cfg, mut rng)
+            if picked != ITEM_NONE {
+                let _ = marrow.loot_add(ht.items[picked.to_u64()], 1u32, 0u32)
+            }
+        }
+        return
+    }
+
+    // 3. Cow & Mooshroom: Everlasting Beef (or Eternal Steak when on fire), player kill only.
+    if info.table_hash == reg.tbl_cow || info.table_hash == reg.tbl_mooshroom {
+        if (info.flags & marrow.LOOT_FLAG_KILLER_IS_PLAYER) != 0u32
+            && config_can_generate(cfg, IT_EVERLASTING_BEEF)
+            && rng_f64(mut rng) < cfg.items.beef_drop_rate
+        {
+            let on_fire: bool = (info.flags & marrow.LOOT_FLAG_ENTITY_ON_FIRE) != 0u32
+            let drop_idx: u8 = if on_fire { IT_ETERNAL_STEAK } else { IT_EVERLASTING_BEEF }
+            let _ = marrow.loot_add(ht.items[drop_idx.to_u64()], 1u32, 0u32)
+        }
+        return
+    }
+
+    // 4. Pickaxe Heater: auto-smelt raw materials dropped from ore blocks (preserving exact Fortune count).
+    if breaker_has_heater
+        && cfg.items.pickaxe_heater_enabled
+        && (info.flags & marrow.LOOT_FLAG_HAS_BLOCK) != 0u32
+        && (info.flags & marrow.LOOT_FLAG_SILK_TOUCH) == 0u32
+        && is_raw_ore_block(ht, info.block_hash)
+    {
+        let buf: [marrow.LootStack; 32] = [marrow.loot_stack_empty(); 32]
+        let n: u32 = marrow.WorldWrite.loot_stacks(mut buf)
+        let lim: u64 = if n.to_u64() < 32u64 { n.to_u64() } else { 32u64 }
+        let xp_total: i32 = 0i32
+        let did_iron: bool = false
+        let did_copper: bool = false
+        let did_gold: bool = false
+        for i in 0u64..lim {
+            let (out_h, xp_each) = pickaxe_heater_smelt(ht, buf[i].item_hash)
+            if out_h != 0u64 {
+                xp_total += roll_smelt_xp(xp_each, mut rng)
+                if buf[i].item_hash == ht.raw_iron && !did_iron {
+                    let _ = marrow.loot_replace(ht.raw_iron, out_h, 0u32)
+                    did_iron = true
+                } else if buf[i].item_hash == ht.raw_copper && !did_copper {
+                    let _ = marrow.loot_replace(ht.raw_copper, out_h, 0u32)
+                    did_copper = true
+                } else if buf[i].item_hash == ht.raw_gold && !did_gold {
+                    let _ = marrow.loot_replace(ht.raw_gold, out_h, 0u32)
+                    did_gold = true
+                }
+            }
+        }
+        if xp_total > 0i32 && (info.flags & marrow.LOOT_FLAG_HAS_ORIGIN) != 0u32 {
+            let pos: marrow.Vec3d = marrow.Vec3d { x: info.origin_x, y: info.origin_y, z: info.origin_z }
+            let _ = marrow.WorldWrite.spawn_xp_orb(info.dim, pos, xp_total)
+        }
+        return
+    }
+
+    // 5. Vanilla chest & archaeology injection rules.
+    let ri: u64 = 0u64
+    while ri < reg.rules.len() {
+        if reg.rules[ri].table_hash == info.table_hash {
+            if reg.rules[ri].is_archaeology {
+                if rng_f64(mut rng) < cfg.general.archaeology_chance {
+                    let picked: u8 = roll_loot_entries(cfg, reg.rules[ri].entries.view_of(), mut rng)
+                    if picked != ITEM_NONE {
+                        let _ = marrow.loot_clear()
+                        let _ = marrow.loot_add(ht.items[picked.to_u64()], 1u32, 0u32)
+                    }
+                }
+            } else {
+                let p: f64 = adjusted_loot_chance(reg.rules[ri].default_prob, cfg.general.artifact_rarity)
+                if rng_f64(mut rng) < p {
+                    let picked: u8 = roll_loot_entries(cfg, reg.rules[ri].entries.view_of(), mut rng)
+                    if picked != ITEM_NONE {
+                        let _ = marrow.loot_add(ht.items[picked.to_u64()], 1u32, 0u32)
+                    }
+                }
+            }
+            return
+        }
+        ri += 1u64
+    }
+}

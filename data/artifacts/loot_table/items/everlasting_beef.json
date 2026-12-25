@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:empty",
+  "pools": [
+    {
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "artifacts:everlasting_beef"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:items/everlasting_beef"
+}

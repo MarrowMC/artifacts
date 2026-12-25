@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:empty",
+  "pools": [
+    {
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "artifacts:lucky_scarf"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:items/lucky_scarf"
+}

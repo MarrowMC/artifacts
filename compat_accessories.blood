@@ -1,0 +1,314 @@
+namespace artifacts
+
+// Byte-exact client codec and IPC helpers for `MarrowMC/accessories`
+// (`accessories.api.v1` and `accessories.events.v1`).
+
+/// `accessories.api.v1` frame version byte.
+pub const ACC_API_VERSION: u8 = 1u8
+/// `accessories.api.v1` opcode: list all non-empty equipped stacks for a UUID.
+pub const ACC_OP_GET_EQUIPPED: u16 = 2u16
+/// `accessories.api.v1` opcode: write one `(slot_hash, index, cosmetic)` stack.
+pub const ACC_OP_SET_SLOT: u16 = 4u16
+/// `accessories.api.v1` opcode: register a declarative `AccessorySpec`.
+pub const ACC_OP_REGISTER_SPEC: u16 = 8u16
+
+/// `accessories.events.v1` opcode: primary accessory slot changed.
+pub const ACC_EV_SLOT_CHANGED: u16 = 1u16
+/// `accessories.events.v1` opcode: accessory totem about to activate (reply `[0]` to deny).
+pub const ACC_EV_TOTEM_ACTIVATE: u16 = 3u16
+
+/// `accessories.api.v1` status: success.
+pub const ACC_STATUS_OK: u8 = 0u8
+/// `accessories.api.v1` response kind: single slot entry.
+pub const ACC_KIND_SLOT: u8 = 2u8
+/// `accessories.api.v1` response kind: list of slot entries.
+pub const ACC_KIND_ENTRIES: u8 = 3u8
+
+/// Maximum equipped entries decoded in one `ACC_OP_GET_EQUIPPED` response.
+pub const ACC_MAX_ENTRIES: u64 = 128u64
+
+/// Mirror of one `accessories.api.v1` `ApiSlotEntry`.
+@derive(Copy, Eq)
+pub struct AccEntry {
+    /// `xxh64(slot_name, 0)`.
+    pub slot_hash: u64
+    /// Zero-based slot index within the container.
+    pub index: u32
+    /// `true` for a cosmetic override slot.
+    pub cosmetic: bool
+    /// `true` when the slot's render visibility toggle is enabled.
+    pub visible: bool
+    /// Canonical `xxh64("ns:path", 0)` item hash (`0` when empty).
+    pub item_hash: u64
+    /// Interned `MCP1` component metadata ID.
+    pub meta_id: u32
+    /// Stack quantity (`0` when empty).
+    pub count: u32
+    /// Current durability damage.
+    pub damage: u32
+    /// Maximum durability (`0` when non-damageable).
+    pub max_damage: u32
+    /// Optional `accessories` `ComponentStore` ID.
+    pub comp_id: u32
+    /// Item max stack size (`1..=99`).
+    pub max_stack: u16
+    /// `accessories` `STACK_FLAG_*` bits.
+    pub flags: u16
+    /// Vanilla `ITEM_EQUIP_*` slot code (`0..=7`).
+    pub equip_slot: u8
+}
+
+/// Returns an empty `AccEntry`.
+@budget(max_heap_allocs: 0)
+pub fn acc_entry_empty() -> AccEntry {
+    AccEntry {
+        slot_hash: 0u64
+        index: 0u32
+        cosmetic: false
+        visible: true
+        item_hash: 0u64
+        meta_id: 0u32
+        count: 0u32
+        damage: 0u32
+        max_damage: 0u32
+        comp_id: 0u32
+        max_stack: 1u16
+        flags: 0u16
+        equip_slot: 0u8
+    }
+}
+
+/// Encodes an `ACC_OP_GET_EQUIPPED` request (18 bytes).
+@budget(max_heap_allocs: 0)
+pub fn acc_encode_get_equipped(uuid_hi: u64, uuid_lo: u64, include_cosmetics: bool) -> [u8; 18] {
+    let buf: [u8; 18] = [0u8; 18]
+    buf[0u64] = ACC_API_VERSION
+    wire.put_u64_le(mut buf, 1u64, uuid_hi)
+    wire.put_u64_le(mut buf, 9u64, uuid_lo)
+    buf[17u64] = if include_cosmetics { 1u8 } else { 0u8 }
+    buf
+}
+
+/// Encodes an `ACC_OP_SET_SLOT` request clearing a slot to empty (31 bytes).
+@budget(max_heap_allocs: 0)
+pub fn acc_encode_clear_slot(uuid_hi: u64, uuid_lo: u64, slot_hash: u64, index: u32, cosmetic: bool) -> [u8; 31] {
+    let buf: [u8; 31] = [0u8; 31]
+    buf[0u64] = ACC_API_VERSION
+    wire.put_u64_le(mut buf, 1u64, uuid_hi)
+    wire.put_u64_le(mut buf, 9u64, uuid_lo)
+    wire.put_u64_le(mut buf, 17u64, slot_hash)
+    wire.put_u32_le(mut buf, 25u64, index)
+    buf[29u64] = if cosmetic { 1u8 } else { 0u8 }
+    buf[30u64] = 0u8
+    buf
+}
+
+/// Encodes an `ACC_OP_SET_SLOT` request writing a non-empty `AccEntry` (64 bytes).
+@budget(max_heap_allocs: 0)
+pub fn acc_encode_set_slot(uuid_hi: u64, uuid_lo: u64, e: AccEntry) -> [u8; 64] {
+    let buf: [u8; 64] = [0u8; 64]
+    buf[0u64] = ACC_API_VERSION
+    wire.put_u64_le(mut buf, 1u64, uuid_hi)
+    wire.put_u64_le(mut buf, 9u64, uuid_lo)
+    wire.put_u64_le(mut buf, 17u64, e.slot_hash)
+    wire.put_u32_le(mut buf, 25u64, e.index)
+    buf[29u64] = if e.cosmetic { 1u8 } else { 0u8 }
+    buf[30u64] = 1u8
+    wire.put_u64_le(mut buf, 31u64, e.item_hash)
+    wire.put_u32_le(mut buf, 39u64, e.meta_id)
+    wire.put_u32_le(mut buf, 43u64, e.count)
+    wire.put_u32_le(mut buf, 47u64, e.damage)
+    wire.put_u32_le(mut buf, 51u64, e.max_damage)
+    wire.put_u32_le(mut buf, 55u64, e.comp_id)
+    wire.put_u16_le(mut buf, 59u64, if e.max_stack == 0u16 { 1u16 } else { e.max_stack })
+    wire.put_u16_le(mut buf, 61u64, e.flags)
+    buf[63u64] = e.equip_slot
+    buf
+}
+
+/// Encodes an `ACC_OP_REGISTER_SPEC` request (33 bytes).
+///
+/// Sets `allow_equip | allow_unequip | can_equip_from_use | can_equip_from_dispenser | hide_default_render`
+/// (`can_equip_from_use` is `false` for `onion_ring` so right-clicking eats it when hungry? No: upstream
+/// allows equipping when not eating, and `accessories` checks `can_equip_from_use`).
+/// Fortune/Looting/Piglin/snow traits stay `0`/`.Default` in `accessories` because `artifacts`
+/// owns its own live config-reactive `WorldWrite.entity_set_traits` slot without double-counting.
+@budget(max_heap_allocs: 0)
+pub fn acc_encode_register_spec(item_hash: u64, equip_sound_hash: u64, can_equip_from_use: bool, hide_default_render: bool) -> [u8; 33] {
+    let buf: [u8; 33] = [0u8; 33]
+    buf[0u64] = ACC_API_VERSION
+    wire.put_u64_le(mut buf, 1u64, item_hash)
+    buf[9u64] = 0u8 // DropRule.Default
+    wire.put_u16_le(mut buf, 10u64, 1u16) // max_stack = 1
+    let bits: u8 = 1u8 | 2u8 | 8u8 // allow_equip | allow_unequip | can_equip_from_dispenser
+    if can_equip_from_use { bits = bits | 4u8 }
+    if hide_default_render { bits = bits | 16u8 }
+    buf[12u64] = bits
+    wire.put_u64_le(mut buf, 13u64, equip_sound_hash)
+    // 21..25: 4 TriState.Default (0)
+    // 25..29: fortune_bonus i32 (0)
+    // 29..33: looting_bonus i32 (0)
+    buf
+}
+
+/// Decodes one `ApiSlotEntry` starting at `pos`, advancing `pos`.
+@budget(max_heap_allocs: 0)
+pub fn acc_read_entry(raw: [u8], mut pos: u64) -> Option<AccEntry> {
+    if pos + 14u64 > raw.len() { return .None }
+    let sh: u64 = wire.get_u64_le(raw, pos)
+    let idx: u32 = wire.get_u32_le(raw, pos + 8u64)
+    let fl: u8 = raw[pos + 12u64]
+    let tag: u8 = raw[pos + 13u64]
+    pos += 14u64
+    if (fl & 0xFCu8) != 0u8 { return .None }
+    if tag == 0u8 {
+        let e: AccEntry = acc_entry_empty()
+        e.slot_hash = sh
+        e.index = idx
+        e.cosmetic = (fl & 1u8) != 0u8
+        e.visible = (fl & 2u8) != 0u8
+        return .Some(e)
+    }
+    if tag != 1u8 || pos + 33u64 > raw.len() { return .None }
+    let item_hash: u64 = wire.get_u64_le(raw, pos)
+    let meta_id: u32 = wire.get_u32_le(raw, pos + 8u64)
+    let count: u32 = wire.get_u32_le(raw, pos + 12u64)
+    let damage: u32 = wire.get_u32_le(raw, pos + 16u64)
+    let max_damage: u32 = wire.get_u32_le(raw, pos + 20u64)
+    let comp_id: u32 = wire.get_u32_le(raw, pos + 24u64)
+    let max_stack: u16 = wire.get_u16_le(raw, pos + 28u64)
+    let flags: u16 = wire.get_u16_le(raw, pos + 30u64)
+    let equip_slot: u8 = raw[pos + 32u64]
+    pos += 33u64
+    if item_hash == 0u64 || count == 0u32 || count > 99u32 || meta_id == marrow.META_ID_INVALID {
+        return .None
+    }
+    .Some(AccEntry {
+        slot_hash: sh
+        index: idx
+        cosmetic: (fl & 1u8) != 0u8
+        visible: (fl & 2u8) != 0u8
+        item_hash
+        meta_id
+        count
+        damage
+        max_damage
+        comp_id
+        max_stack
+        flags
+        equip_slot
+    })
+}
+
+/// Decodes an `ACC_OP_GET_EQUIPPED` response into `out` (zero-allocation when `out` has capacity).
+pub fn acc_decode_entries(raw: [u8], mut out: Vec<AccEntry>) -> bool {
+    out.clear()
+    if raw.len() < 5u64 { return false }
+    if raw[0u64] != ACC_API_VERSION || raw[1u64] != ACC_STATUS_OK || raw[2u64] != ACC_KIND_ENTRIES {
+        return false
+    }
+    let count: u64 = wire.get_u16_le(raw, 3u64).to_u64()
+    if count > 512u64 { return false }
+    let pos: u64 = 5u64
+    let i: u64 = 0u64
+    while i < count {
+        let .Some(e) = acc_read_entry(raw, mut pos) else {
+            out.clear()
+            return false
+        }
+        if out.len() < ACC_MAX_ENTRIES {
+            out.push(e)
+        }
+        i += 1u64
+    }
+    if pos != raw.len() {
+        out.clear()
+        return false
+    }
+    true
+}
+
+/// Decodes the `(uuid_hi, uuid_lo)` prefix from an `ACC_EV_SLOT_CHANGED` payload.
+@budget(max_heap_allocs: 0)
+pub fn acc_decode_ev_slot_changed_uuid(raw: [u8]) -> Option<(u64, u64)> {
+    if raw.len() < 29u64 || raw[0u64] != ACC_API_VERSION { return .None }
+    .Some((wire.get_u64_le(raw, 1u64), wire.get_u64_le(raw, 9u64)))
+}
+
+/// Decodes `(uuid_hi, uuid_lo, item_hash, meta_id)` from an `ACC_EV_TOTEM_ACTIVATE` payload.
+@budget(max_heap_allocs: 0)
+pub fn acc_decode_ev_totem(raw: [u8]) -> Option<(u64, u64, u64, u32)> {
+    if raw.len() != 29u64 || raw[0u64] != ACC_API_VERSION { return .None }
+    .Some((
+        wire.get_u64_le(raw, 1u64),
+        wire.get_u64_le(raw, 9u64),
+        wire.get_u64_le(raw, 17u64),
+        wire.get_u32_le(raw, 25u64),
+    ))
+}
+
+/// Queries `accessories.api.v1` for all non-empty equipped stacks on `(uuid_hi, uuid_lo)`.
+pub fn acc_query_equipped(
+    svc_hash: u64,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    include_cosmetics: bool,
+    mut out: Vec<AccEntry>,
+) -> bool needs { marrow.Core } {
+    out.clear()
+    if (uuid_hi == 0u64 && uuid_lo == 0u64) || !marrow.Core.service_exists(svc_hash) {
+        return false
+    }
+    let req: [u8; 18] = acc_encode_get_equipped(uuid_hi, uuid_lo, include_cosmetics)
+    let buf: [u8; 8192] = [0u8; 8192]
+    let n: i64 = marrow.Core.service_call(svc_hash, ACC_OP_GET_EQUIPPED, req, mut buf)
+    if n < 5i64 || n.to_u64() > 8192u64 { return false }
+    acc_decode_entries(buf[0u64..n.to_u64()], mut out)
+}
+
+/// Clears one slot via `accessories.api.v1` `ACC_OP_SET_SLOT`, returning the removed `AccEntry`.
+pub fn acc_consume_one(
+    svc_hash: u64,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    entry: AccEntry,
+) -> bool needs { marrow.Core } {
+    if !marrow.Core.service_exists(svc_hash) || entry.count == 0u32 { return false }
+    let resp: [u8; 128] = [0u8; 128]
+    let n: i64 = if entry.count <= 1u32 {
+        let req: [u8; 31] = acc_encode_clear_slot(uuid_hi, uuid_lo, entry.slot_hash, entry.index, entry.cosmetic)
+        marrow.Core.service_call(svc_hash, ACC_OP_SET_SLOT, req, mut resp)
+    } else {
+        let next: AccEntry = entry
+        next.count = entry.count - 1u32
+        let req: [u8; 64] = acc_encode_set_slot(uuid_hi, uuid_lo, next)
+        marrow.Core.service_call(svc_hash, ACC_OP_SET_SLOT, req, mut resp)
+    }
+    if n < 17i64 || n.to_u64() > 128u64 { return false }
+    if resp[0u64] != ACC_API_VERSION || resp[1u64] != ACC_STATUS_OK || resp[2u64] != ACC_KIND_SLOT {
+        return false
+    }
+    let pos: u64 = 3u64
+    let .Some(prev) = acc_read_entry(resp[0u64..n.to_u64()], mut pos) else { return false }
+    prev.item_hash == entry.item_hash && prev.count >= 1u32
+}
+
+/// Registers declarative `AccessorySpec`s (equip sounds + `hide_default_render`) for all 45 wearables.
+pub fn acc_register_all_specs(ht: HashTable) -> u32 needs { marrow.Core } {
+    if !marrow.Core.service_exists(ht.svc_accessories) { return 0u32 }
+    let ok_count: u32 = 0u32
+    let resp: [u8; 16] = [0u8; 16]
+    for i in FIRST_WEARABLE..ITEM_COUNT {
+        let idx: u8 = i.to_u8()
+        let snd_h: u64 = prim.id_hash_full(item_equip_sound_id(idx))
+        // Onion Ring is edible, so keep right-click-to-equip off to let players eat it cleanly
+        // (still equippable in the Accessories screen and via dispensers).
+        let from_use: bool = idx != IT_ONION_RING
+        let req: [u8; 33] = acc_encode_register_spec(ht.items[i], snd_h, from_use, true)
+        let n: i64 = marrow.Core.service_call(ht.svc_accessories, ACC_OP_REGISTER_SPEC, req, mut resp)
+        if n == 4i64 && resp[0u64] == ACC_API_VERSION && resp[1u64] == ACC_STATUS_OK && resp[3u64] == 1u8 {
+            ok_count += 1u32
+        }
+    }
+    ok_count
+}

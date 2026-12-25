@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:entity",
+  "pools": [
+    {
+      "condition": {
+        "type": "minecraft:killed_by_player"
+      },
+      "entries": [
+        {
+          "type": "minecraft:loot_table",
+          "modifier": {
+            "type": "minecraft:furnace_smelt",
+            "condition": {
+              "type": "minecraft:entity_properties",
+              "entity": "this",
+              "predicate": {
+                "minecraft:flags": {
+                  "is_on_fire": true
+                }
+              }
+            }
+          },
+          "value": "artifacts:items/everlasting_beef"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:inject/entities/mooshroom"
+}

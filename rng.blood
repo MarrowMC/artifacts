@@ -1,0 +1,108 @@
+namespace artifacts
+
+// Deterministic, zero-allocation SplitMix64 / Xoshiro256** PRNG helpers for
+// loot rolls, combat procs, mimic AI, and campsite generation.
+
+/// Compact 64-bit SplitMix64 PRNG state.
+@derive(Copy, Eq)
+pub struct Rng {
+    /// Current 64-bit state word.
+    pub state: u64
+}
+
+/// Creates a new `Rng` seeded from `seed` (never stuck at zero).
+@budget(max_heap_allocs: 0)
+pub fn rng_new(seed: u64) -> Rng {
+    Rng { state: if seed == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { seed } }
+}
+
+/// Mixes a 64-bit word with SplitMix64 finalizer.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn splitmix64(x: u64) -> u64 {
+    let z: u64 = x + 0x9E37_79B9_7F4A_7C15u64
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}
+
+/// Derives a deterministic chunk seed from `(world_seed, dim, cx, cz)`.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn chunk_seed(world_seed: u64, dim: i32, cx: i32, cz: i32) -> u64 {
+    let a: u64 = (cx.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let b: u64 = (cz.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let d: u64 = (dim.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let h: u64 = world_seed ^ (a * 0x517C_C1B7_2722_0A95u64) ^ (b * 0x94D0_49BB_1331_11EBu64) ^ (d * 0x2545_F491_4F6C_DD1Du64)
+    splitmix64(h)
+}
+
+/// Advances `r` and returns the next uniformly distributed `u64`.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn rng_next_u64(mut r: Rng) -> u64 {
+    r.state = r.state + 0x9E37_79B9_7F4A_7C15u64
+    let z: u64 = r.state
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}
+
+/// Returns a random `u32` in `0..bound` (`0` when `bound == 0`).
+@budget(max_heap_allocs: 0)
+pub fn rng_next_u32(mut r: Rng, bound: u32) -> u32 {
+    if bound <= 1u32 { return 0u32 }
+    (rng_next_u64(mut r) % bound.to_u64()).to_u32()
+}
+
+/// Returns a random `i32` in `lo..=hi` (returns `lo` when `hi <= lo`).
+@budget(max_heap_allocs: 0)
+pub fn rng_range_i32(mut r: Rng, lo: i32, hi: i32) -> i32 {
+    if hi <= lo { return lo }
+    let span: u64 = (hi.to_i64() - lo.to_i64() + 1i64).to_u64()
+    let off: i64 = (rng_next_u64(mut r) % span).to_i64()
+    (lo.to_i64() + off).to_i32()
+}
+
+/// Returns a random `bool` with probability `0.5`.
+@budget(max_heap_allocs: 0)
+pub fn rng_bool(mut r: Rng) -> bool {
+    (rng_next_u64(mut r) & 1u64) != 0u64
+}
+
+/// Returns a random `f64` in `[0.0, 1.0)`.
+@budget(max_heap_allocs: 0)
+pub fn rng_f64(mut r: Rng) -> f64 {
+    let bits: u64 = rng_next_u64(mut r) >> 11u64
+    bits.to_f64() * (1.0f64 / 9007199254740992.0f64)
+}
+
+/// Returns a random `f32` in `[0.0, 1.0)`.
+@budget(max_heap_allocs: 0)
+pub fn rng_f32(mut r: Rng) -> f32 {
+    let bits: u64 = rng_next_u64(mut r) >> 40u64
+    bits.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+/// Clamps a finite `f64` into `[lo, hi]`, returning `fallback` when non-finite.
+@budget(max_heap_allocs: 0)
+pub fn clamp_f64(v: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(v) { return fallback }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clamps an `i32` into `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Floors an `f64` coordinate to `i32`, clamped to safe Minecraft world bounds.
+@budget(max_heap_allocs: 0)
+pub fn floor_i32(v: f64) -> i32 {
+    if !std.f64.is_finite(v) { return 0i32 }
+    let f: f64 = std.f64.floor(v)
+    if f < -30000000.0f64 { -30000000i32 }
+    else if f > 30000000.0f64 { 30000000i32 }
+    else { f.to_i32() }
+}

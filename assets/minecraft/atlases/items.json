@@ -1,0 +1,18 @@
+{
+  "sources": [
+    {
+      "type": "minecraft:single",
+      "resource": "minecraft:entity/chest/normal",
+      "sprite": "artifacts:item/mimic_chest_normal"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "artifacts:entity/mimic"
+    },
+    {
+      "type": "minecraft:directory",
+      "source": "entity/wearable",
+      "prefix": "entity/wearable/"
+    }
+  ]
+}

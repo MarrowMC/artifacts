@@ -1,0 +1,130 @@
+namespace artifacts
+
+// Versioned, checksummed `.msav` persistence for per-player ability toggles,
+// Helium Flamingo charge, and Mimic dormancy/facing records.
+
+/// Save blob key for Artifacts world state.
+pub const SAVE_KEY_WORLD: u64 = 0x4152_5449_4641_4354u64
+/// Magic header `"ART1"` (little-endian).
+pub const SAVE_MAGIC: u32 = 0x3154_5241u32
+/// Save format version.
+pub const SAVE_VERSION: u16 = 1u16
+/// Maximum persisted player records.
+pub const SAVE_MAX_PLAYERS: u64 = 1024u64
+/// Maximum persisted mimic records.
+pub const SAVE_MAX_MIMICS: u64 = 1024u64
+/// Maximum serialized save blob byte length (well below `BMOD_MAX_RESP_BYTES`).
+pub const SAVE_MAX_BYTES: u64 = 49_152u64
+
+/// Persisted per-player UUID record (20 bytes).
+@derive(Copy, Eq)
+pub struct SavedPlayer {
+    /// Player UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Player UUID low 64 bits.
+    pub uuid_lo: u64
+    /// Bitmask of `TOGGLE_*` abilities disabled by the player.
+    pub disabled_toggles: u8
+    /// Helium Flamingo charge in `0..=1000` permille.
+    pub swim_charge_permille: u16
+}
+
+/// Persisted per-Mimic UUID record (18 bytes).
+@derive(Copy, Eq)
+pub struct SavedMimic {
+    /// Mimic entity UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Mimic entity UUID low 64 bits.
+    pub uuid_lo: u64
+    /// `true` while disguised as a dormant chest.
+    pub dormant: bool
+    /// Horizontal facing (`0=south, 1=west, 2=north, 3=east, 255=none`).
+    pub facing: u8
+}
+
+/// Decoded Artifacts world save snapshot.
+pub struct SavedWorld {
+    /// Persisted player toggle/charge records.
+    pub players: Vec<SavedPlayer>
+    /// Persisted mimic dormancy/facing records.
+    pub mimics: Vec<SavedMimic>
+}
+
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+priv fn fnv1a64(data: [u8]) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325u64
+    let i: u64 = 0u64
+    while i < data.len() {
+        h = (h ^ data[i].to_u64()) * 0x0000_0100_0000_01B3u64
+        i += 1u64
+    }
+    h
+}
+
+/// Encodes `players` and `mimics` into a versioned, checksummed `ART1` byte blob.
+pub fn encode_saved_world(players: [SavedPlayer], mimics: [SavedMimic]) -> Vec<u8> {
+    let np: u64 = if players.len() > SAVE_MAX_PLAYERS { SAVE_MAX_PLAYERS } else { players.len() }
+    let nm: u64 = if mimics.len() > SAVE_MAX_MIMICS { SAVE_MAX_MIMICS } else { mimics.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(18u64 + np * 20u64 + nm * 18u64)
+    b.push_u32_le(SAVE_MAGIC)
+    b.push_u16_le(SAVE_VERSION)
+    b.push_u16_le(np.to_u16())
+    b.push_u16_le(nm.to_u16())
+    for i in 0u64..np {
+        let p: SavedPlayer = players[i]
+        b.push_u64_le(p.uuid_hi)
+        b.push_u64_le(p.uuid_lo)
+        b.push_byte(p.disabled_toggles & TOGGLE_MASK)
+        b.push_byte(0u8)
+        b.push_u16_le(if p.swim_charge_permille > 1000u16 { 1000u16 } else { p.swim_charge_permille })
+    }
+    for i in 0u64..nm {
+        let m: SavedMimic = mimics[i]
+        b.push_u64_le(m.uuid_hi)
+        b.push_u64_le(m.uuid_lo)
+        b.push_byte(if m.dormant { 1u8 } else { 0u8 })
+        b.push_byte(if m.facing <= 3u8 { m.facing } else { 255u8 })
+    }
+    let tag: u64 = fnv1a64(b.view_of())
+    b.push_u64_le(tag)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Strictly decodes an `ART1` save blob; returns `.None` on any corruption, truncation, or mismatch.
+pub fn decode_saved_world(raw: [u8]) -> Option<SavedWorld> {
+    if raw.len() < 18u64 || raw.len() > SAVE_MAX_BYTES { return .None }
+    let body_len: u64 = raw.len() - 8u64
+    let want_tag: u64 = wire.get_u64_le(raw, body_len)
+    if fnv1a64(raw[0u64..body_len]) != want_tag { return .None }
+    if wire.get_u32_le(raw, 0u64) != SAVE_MAGIC { return .None }
+    if wire.get_u16_le(raw, 4u64) != SAVE_VERSION { return .None }
+    let np: u64 = wire.get_u16_le(raw, 6u64).to_u64()
+    let nm: u64 = wire.get_u16_le(raw, 8u64).to_u64()
+    if np > SAVE_MAX_PLAYERS || nm > SAVE_MAX_MIMICS { return .None }
+    if body_len != 10u64 + np * 20u64 + nm * 18u64 { return .None }
+
+    let players: Vec<SavedPlayer> = Vec.with_capacity<SavedPlayer>(np)
+    let pos: u64 = 10u64
+    for _i in 0u64..np {
+        let hi: u64 = wire.get_u64_le(raw, pos)
+        let lo: u64 = wire.get_u64_le(raw, pos + 8u64)
+        let dt: u8 = raw[pos + 16u64]
+        let pad: u8 = raw[pos + 17u64]
+        let sc: u16 = wire.get_u16_le(raw, pos + 18u64)
+        if (dt & (~TOGGLE_MASK)) != 0u8 || pad != 0u8 || sc > 1000u16 { return .None }
+        players.push(SavedPlayer { uuid_hi: hi, uuid_lo: lo, disabled_toggles: dt, swim_charge_permille: sc })
+        pos += 20u64
+    }
+    let mimics: Vec<SavedMimic> = Vec.with_capacity<SavedMimic>(nm)
+    for _i in 0u64..nm {
+        let hi: u64 = wire.get_u64_le(raw, pos)
+        let lo: u64 = wire.get_u64_le(raw, pos + 8u64)
+        let db: u8 = raw[pos + 16u64]
+        let fc: u8 = raw[pos + 17u64]
+        if db > 1u8 || (fc > 3u8 && fc != 255u8) { return .None }
+        mimics.push(SavedMimic { uuid_hi: hi, uuid_lo: lo, dormant: db == 1u8, facing: fc })
+        pos += 18u64
+    }
+    .Some(SavedWorld { players: move players, mimics: move mimics })
+}

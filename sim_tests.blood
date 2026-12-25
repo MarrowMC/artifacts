@@ -1,0 +1,331 @@
+namespace artifacts
+
+// `marrow.SimHost` integration tests covering lifecycle, config persistence,
+// save/reload, corrupt-blob fail-closed, spoofed `NetC2s`, double-jump anti-exploit,
+// Everlasting Beef conservation, Chorus Totem single-use, combat immunities/procs,
+// loot/archaeology/cow/mimic/Pickaxe Heater, `EV_FLAG_ITEM_*` guards, HUD,
+// tooltips, config screen, and campsite/mimic hooks.
+
+test "simhost_lifecycle_config_and_toggles_persist" {
+    let sim = marrow.sim_new()
+    let _eid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.food = 20u32
+    vit.game_mode = marrow.GAME_MODE_SURVIVAL
+    vit.flags = marrow.PLAYER_FLAG_ON_GROUND
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(vit))
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        // Config round-trip
+        let cfg: Config = config_default()
+        cfg.general.artifact_rarity = 2.5f64
+        cfg.general.campsite_count = 12i32
+        cfg.client.cooldown_overlay_offset = -24i32
+        cfg.items.crystal_heart_health = 16.0f64
+        config_set_generate(mut cfg, IT_WHOOPEE_CUSHION, false)
+        config_save(cfg)
+        let loaded: Config = config_load()
+        assert std.f64.abs(loaded.general.artifact_rarity - 2.5f64) < 1.0e-6f64
+        assert loaded.general.campsite_count == 12i32
+        assert loaded.client.cooldown_overlay_offset == -24i32
+        assert std.f64.abs(loaded.items.crystal_heart_health - 16.0f64) < 1.0e-6f64
+        assert !config_can_generate(loaded, IT_WHOOPEE_CUSHION)
+        assert config_can_generate(loaded, IT_BUNNY_HOPPERS)
+
+        // Spoofed C2S SetLootMask from non-op player (perm 0) is rejected.
+        let spoof: [u8; 10] = [NET_VERSION, C2S_SET_LOOT_MASK, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        marrow.sim_push_packet(sim, chan_c2s(), 1u32, spoof)
+        // Malformed C2S toggle (id 99) is rejected without trapping.
+        marrow.sim_push_packet(sim, chan_c2s(), 1u32, [NET_VERSION, C2S_TOGGLE_KEY, 99u8])
+        // Valid toggle for Night Vision Goggles.
+        let tpkt: [u8; 3] = encode_c2s_toggle(TOGGLE_NIGHT_VISION_GOGGLES)
+        marrow.sim_push_packet(sim, chan_c2s(), 1u32, tpkt)
+        on_net_c2s()
+
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert sl[0u64].config.items.generate_as_loot == ALL_ARTIFACTS_LOOT_MASK
+            assert sl[0u64].players.len() == 1u64
+            assert (sl[0u64].players[0u64].disabled_toggles & (1u8 << TOGGLE_NIGHT_VISION_GOGGLES)) != 0u8
+            assert sl[0u64].players[0u64].uuid_hi != 0u64 || sl[0u64].players[0u64].uuid_lo != 0u64
+            sl[0u64].cfg_screen.open = true
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        } else {
+            assert false
+        }
+
+        on_world_save()
+        on_world_load()
+        if marrow.state_try_claim<std.Box<LiveState>>() is .Ready { lease } {
+            let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+            assert !sl[0u64].cfg_screen.open // zero ghost screen on reload
+            assert !sl[0u64].save_load_failed
+            assert sl[0u64].saved_players.len() == 1u64
+            assert sl[0u64].saved_players[0u64].disabled_toggles == (1u8 << TOGGLE_NIGHT_VISION_GOGGLES)
+            marrow.state_release<std.Box<LiveState>>(move lease)
+        } else {
+            assert false
+        }
+
+        // Corrupt save blob fails closed and refuses to overwrite.
+        let bad: [u8; 24] = [0x41u8, 0x52u8, 0x54u8, 0x31u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        assert marrow.Save.save_blob(SAVE_KEY_WORLD, bad)
+        on_world_load()
+        on_world_save()
+        let check_buf: [u8; 64] = [0u8; 64]
+        let cn: i64 = marrow.Save.load_blob(SAVE_KEY_WORLD, mut check_buf)
+        assert cn == 24i64 && check_buf[4u64] == 9u8
+
+        // Chorus Totem topic denial works without claiming state.
+        let tev: [u8; 29] = [0u8; 29]
+        tev[0u64] = ACC_API_VERSION
+        wire.put_u64_le(mut tev, 17u64, prim.id_hash_full("artifacts:chorus_totem"))
+        let rep: Vec<u8> = on_service_call(0u32, 0u64, marrow.service_hash("accessories.events.v1"), ACC_EV_TOTEM_ACTIVATE, tev)
+        assert rep.len() == 1u64 && rep[0u64] == 0u8
+
+        wire.put_u64_le(mut tev, 17u64, prim.id_hash_full("minecraft:totem_of_undying"))
+        let rep2: Vec<u8> = on_service_call(0u32, 0u64, marrow.service_hash("accessories.events.v1"), ACC_EV_TOTEM_ACTIVATE, tev)
+        assert rep2.is_empty()
+
+        // Smoke-run server tick, client tick, config screen, HUD, and tooltips for all 49 items.
+        on_server_tick()
+        on_client_tick()
+        let ht: HashTable = hash_table_new()
+        let dcfg: Config = config_default()
+        for i in 0u64..ITEM_COUNT {
+            emit_artifact_tooltip(dcfg, i.to_u8(), 0u8, false, true)
+        }
+        let cs: ConfigScreenState = config_screen_new()
+        config_screen_begin(mut cs, dcfg)
+        render_config_screen(mut cs, ht)
+        cs.tab = 1u8; render_config_screen(mut cs, ht)
+        cs.tab = 2u8; render_config_screen(mut cs, ht)
+        cs.selected_item = IT_BUNNY_HOPPERS; render_config_screen(mut cs, ht)
+        let hs: HudState = hud_state_new()
+        let bars: marrow.HudBarsInfo = marrow.hud_bars_info_default()
+        render_flamingo_overlay(mut hs, dcfg, ht, bars, item_bit(IT_HELIUM_FLAMINGO), true, 500u16, false)
+        render_cooldown_overlay(dcfg, ht, bars, item_bit(IT_OBSIDIAN_SKULL), [SyncCooldown { item_idx: IT_OBSIDIAN_SKULL, rem_ticks: 600u32, total_ticks: 1200u32 }])
+
+        on_shutdown()
+    }
+    marrow.sim_close(move sim)
+}
+
+test "simhost_double_jump_everlasting_food_and_chorus_totem_conservation" {
+    let sim = marrow.sim_new()
+    let _eid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 70.0f64, z: 0.0f64 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.food = 10u32
+    vit.game_mode = marrow.GAME_MODE_SURVIVAL
+    vit.flags = 0u32 // airborne
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(vit))
+
+    let ht: HashTable = hash_table_new()
+    let cfg: Config = config_default()
+    let rng: Rng = rng_new(99u64)
+
+    provide { marrow.SimHost(sim) } {
+        let ps: PlayerState = player_state_new(1u32, 1u64, 2u64)
+        // Without Cloud in a Bottle, double jump is denied.
+        assert !handle_double_jump(mut ps, ht, cfg, 10u64, mut rng)
+        // With Cloud in a Bottle, exactly ONE double jump is allowed per airborne arc.
+        ps.equipped_mask = item_bit(IT_CLOUD_IN_A_BOTTLE)
+        assert handle_double_jump(mut ps, ht, cfg, 10u64, mut rng)
+        assert !handle_double_jump(mut ps, ht, cfg, 11u64, mut rng)
+
+        // Everlasting Beef restores count = 1 (never 0, never 2) and sets cooldown.
+        let beef_h: u64 = ht.items[IT_EVERLASTING_BEEF.to_u64()]
+        let ev: marrow.EventContext = marrow.EventContext {
+            hook_id: 35u16, face: 255u8, hand: 0u8, flags: marrow.EV_FLAG_ITEM_FINISH_USE,
+            dim: 0i32, x: 0i32, y: 70i32, z: 0i32, cx: 0i32, cz: 0i32,
+            player_id: 1u32, block_state_id: 0u32, meta_id: 0u32, damage: 0.0f32,
+            block_hash: 0u64, item_hash: beef_h,
+        }
+        handle_item_finish_use(mut ps, ht, cfg, ev, 20u64)
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(1u32, 0u16)
+        assert s0.key.bits == beef_h && s0.amount == 1i64
+        assert ps_on_cooldown(ps, IT_EVERLASTING_BEEF, 21u64)
+        assert !ps_on_cooldown(ps, IT_EVERLASTING_BEEF, 20u64 + 300u64)
+        // Calling again while still holding it keeps count strictly at 1 (no dupe).
+        handle_item_finish_use(mut ps, ht, cfg, ev, 400u64)
+        assert marrow.WorldRead.player_slot_get(1u32, 0u16).amount == 1i64
+
+        // Chorus Totem held in offhand: activates ONCE, consumes to 0, rejects second fatal hit,
+        // and rejects BYPASSES_INVULN.
+        let tot_h: u64 = ht.items[IT_CHORUS_TOTEM.to_u64()]
+        assert marrow.WorldWrite.set_player_slot(1u32, 40u16, marrow.StackHandle {
+            key: resource.key_from_bits(tot_h), amount: 1i64, aux_val: 0u64,
+        })
+        let scratch: Vec<AccEntry> = []
+        let dev_bypass: marrow.LivingDeathEvent = marrow.LivingDeathEvent {
+            kind: marrow.LIVING_DEATH_EV_TOTEM_CHECK,
+            flags: marrow.LIVING_DEATH_FLAG_IS_PLAYER | marrow.LIVING_DEATH_FLAG_BYPASSES_INVULN,
+            dim: 0i32, from_dim: 0i32, player_id: 1u32, old_player_id: 0u32,
+            entity_id: ai.EntityId { bits: 1u64 }, attacker_id: ai.ENTITY_NULL, direct_id: ai.ENTITY_NULL,
+            damage_type_hash: 0u64, entity_type_hash: prim.id_hash_full("minecraft:player"),
+            pos: marrow.Vec3d { x: 0.0f64, y: 70.0f64, z: 0.0f64 },
+        }
+        assert !try_activate_chorus_totem(mut ps, ht, cfg, dev_bypass, mut scratch, mut rng)
+        assert marrow.WorldRead.player_slot_get(1u32, 40u16).amount == 1i64
+
+        let dev: marrow.LivingDeathEvent = dev_bypass
+        dev.flags = marrow.LIVING_DEATH_FLAG_IS_PLAYER
+        assert try_activate_chorus_totem(mut ps, ht, cfg, dev, mut scratch, mut rng)
+        assert marrow.WorldRead.player_slot_get(1u32, 40u16).amount == 0i64
+        assert !try_activate_chorus_totem(mut ps, ht, cfg, dev, mut scratch, mut rng)
+    }
+    marrow.sim_close(move sim)
+}
+
+test "simhost_combat_immunities_cooldowns_and_mimic_deflection" {
+    let sim = marrow.sim_new()
+    let _eid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.game_mode = marrow.GAME_MODE_SURVIVAL
+    vit.flags = marrow.PLAYER_FLAG_IN_WATER
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(vit))
+
+    let ht: HashTable = hash_table_new()
+    let cfg: Config = config_default()
+    let rng: Rng = rng_new(7u64)
+
+    provide { marrow.SimHost(sim) } {
+        let ps: PlayerState = player_state_new(1u32, 1u64, 2u64)
+        ps.equipped_mask = item_bit(IT_SHOCK_PENDANT)
+            | item_bit(IT_STRIDER_SHOES)
+            | item_bit(IT_WARP_DRIVE)
+            | item_bit(IT_CHARM_OF_SINKING)
+            | item_bit(IT_OBSIDIAN_SKULL)
+            | item_bit(IT_PANIC_NECKLACE)
+        let players: Vec<PlayerState> = [ps]
+        let mimics: Vec<MimicState> = [mimic_state_new(ai.EntityId { bits: 500u64 }, true, 0u8)]
+
+        // Lightning cancelled by Shock Pendant
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 10u64, marrow.CombatEventInfo {
+            attacker_id: 0u64, target_id: 1u64, weapon_hash: ht.dmg_lightning, damage_in: 5.0f32, flags: 0u32,
+        }, mut rng)
+        assert marrow.sim_event_cancelled(sim)
+
+        // Hot floor cancelled by Strider Shoes
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 10u64, marrow.CombatEventInfo {
+            attacker_id: 0u64, target_id: 1u64, weapon_hash: ht.dmg_hot_floor, damage_in: 1.0f32, flags: marrow.COMBAT_FLAG_IS_FIRE,
+        }, mut rng)
+        assert marrow.sim_event_cancelled(sim)
+
+        // Ender pearl cancelled by Warp Drive
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 10u64, marrow.CombatEventInfo {
+            attacker_id: 0u64, target_id: 1u64, weapon_hash: ht.dmg_ender_pearl, damage_in: 5.0f32, flags: 0u32,
+        }, mut rng)
+        assert marrow.sim_event_cancelled(sim)
+
+        // Underwater fall cancelled by Charm of Sinking
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 10u64, marrow.CombatEventInfo {
+            attacker_id: 0u64, target_id: 1u64, weapon_hash: ht.dmg_fall, damage_in: 4.0f32, flags: marrow.COMBAT_FLAG_IS_FALL,
+        }, mut rng)
+        assert marrow.sim_event_cancelled(sim)
+
+        // Fire damage triggers Obsidian Skull (60s) and Panic Necklace (2s) cooldowns
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 100u64, marrow.CombatEventInfo {
+            attacker_id: 0u64, target_id: 1u64, weapon_hash: prim.id_hash_full("minecraft:in_fire"), damage_in: 2.0f32, flags: marrow.COMBAT_FLAG_IS_FIRE,
+        }, mut rng)
+        assert !marrow.sim_event_cancelled(sim)
+        assert ps_on_cooldown(players[0u64], IT_OBSIDIAN_SKULL, 101u64)
+        assert ps_on_cooldown(players[0u64], IT_PANIC_NECKLACE, 101u64)
+
+        // Grounded dormant Mimic wakes on player arrow and deflects it.
+        marrow.sim_set_event_cancelled(sim, false)
+        handle_combat_damage(mut players, mut mimics, ht, cfg, 100u64, marrow.CombatEventInfo {
+            attacker_id: 1u64, target_id: 500u64, weapon_hash: 0u64, damage_in: 6.0f32, flags: marrow.COMBAT_FLAG_PROJECTILE,
+        }, mut rng)
+        assert marrow.sim_event_cancelled(sim)
+        assert !mimics[0u64].dormant && mimics[0u64].target_player == 1u32
+    }
+    marrow.sim_close(move sim)
+}
+
+test "simhost_loot_modify_chest_arch_cow_mimic_and_pickaxe_heater" {
+    let sim = marrow.sim_new()
+    let ht: HashTable = hash_table_new()
+    let reg: LootRegistry = loot_registry_new()
+    let cfg: Config = config_default()
+    let rng: Rng = rng_new(2026u64)
+
+    provide { marrow.SimHost(sim) } {
+        // 1. spawn_bonus_chest (p=1.0) injects whoopee_cushion.
+        let i1: marrow.LootContextInfo = marrow.loot_context_info_empty()
+        i1.table_hash = prim.id_hash_full("minecraft:chests/spawn_bonus_chest")
+        marrow.sim_begin_loot_modify(sim, i1, [marrow.LootStack { item_hash: prim.id_hash_full("minecraft:bread"), count: 2u32, meta_id: 0u32 }])
+        apply_loot_modify(reg, ht, cfg, i1, false, mut rng)
+        let r1: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r1.len() == 2u64 && r1[1u64].item_hash == ht.items[IT_WHOOPEE_CUSHION.to_u64()]
+
+        // 2. Cow on fire killed by player with dropRate=1.0 drops eternal_steak; not on fire -> everlasting_beef.
+        let c_cow: Config = cfg
+        c_cow.items.beef_drop_rate = 1.0f64
+        let i2: marrow.LootContextInfo = marrow.loot_context_info_empty()
+        i2.table_hash = reg.tbl_cow
+        i2.flags = marrow.LOOT_FLAG_KILLER_IS_PLAYER | marrow.LOOT_FLAG_ENTITY_ON_FIRE
+        marrow.sim_begin_loot_modify(sim, i2, [])
+        apply_loot_modify(reg, ht, c_cow, i2, false, mut rng)
+        let r2: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r2.len() == 1u64 && r2[0u64].item_hash == ht.items[IT_ETERNAL_STEAK.to_u64()]
+
+        // Non-player cow kill drops nothing.
+        i2.flags = 0u32
+        marrow.sim_begin_loot_modify(sim, i2, [])
+        apply_loot_modify(reg, ht, c_cow, i2, false, mut rng)
+        assert marrow.sim_finish_loot_modify(sim).is_empty()
+
+        // 3. Archaeology replaces the single brushed item when triggered.
+        let c_arch: Config = cfg
+        c_arch.general.archaeology_chance = 1.0f64
+        let i3: marrow.LootContextInfo = marrow.loot_context_info_empty()
+        i3.table_hash = prim.id_hash_full("minecraft:archaeology/desert_pyramid")
+        marrow.sim_begin_loot_modify(sim, i3, [marrow.LootStack { item_hash: prim.id_hash_full("minecraft:emerald"), count: 1u32, meta_id: 0u32 }])
+        apply_loot_modify(reg, ht, c_arch, i3, false, mut rng)
+        let r3: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r3.len() == 1u64 && catalog_find(ht, r3[0u64].item_hash) != ITEM_NONE
+
+        // 4. Mimic always yields strictly 1 artifact.
+        let i4: marrow.LootContextInfo = marrow.loot_context_info_empty()
+        i4.table_hash = reg.tbl_mimic
+        marrow.sim_begin_loot_modify(sim, i4, [
+            marrow.LootStack { item_hash: ht.items[IT_UMBRELLA.to_u64()], count: 1u32, meta_id: 0u32 },
+            marrow.LootStack { item_hash: ht.items[IT_COWBOY_HAT.to_u64()], count: 1u32, meta_id: 0u32 },
+        ])
+        apply_loot_modify(reg, ht, cfg, i4, false, mut rng)
+        let r4: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r4.len() == 1u64 && r4[0u64].count == 1u32
+
+        // 5. Pickaxe Heater smelts Fortune-boosted raw_iron (count 3) -> iron_ingot (count 3), ignores Silk Touch.
+        let i5: marrow.LootContextInfo = marrow.loot_context_info_empty()
+        i5.table_hash = prim.id_hash_full("minecraft:blocks/iron_ore")
+        i5.block_hash = prim.id_hash_full("minecraft:iron_ore")
+        i5.flags = marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN
+        marrow.sim_begin_loot_modify(sim, i5, [marrow.LootStack { item_hash: ht.raw_iron, count: 3u32, meta_id: 0u32 }])
+        apply_loot_modify(reg, ht, cfg, i5, true, mut rng)
+        let r5: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r5.len() == 1u64 && r5[0u64].item_hash == ht.iron_ingot && r5[0u64].count == 3u32
+
+        i5.flags = marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_SILK_TOUCH
+        marrow.sim_begin_loot_modify(sim, i5, [marrow.LootStack { item_hash: ht.raw_iron, count: 1u32, meta_id: 0u32 }])
+        apply_loot_modify(reg, ht, cfg, i5, true, mut rng)
+        let r6: Vec<marrow.LootStack> = marrow.sim_finish_loot_modify(sim)
+        assert r6.len() == 1u64 && r6[0u64].item_hash == ht.raw_iron
+    }
+    marrow.sim_close(move sim)
+}

@@ -1,0 +1,15 @@
+.blood/
+.marrow/
+*.clot
+*.bmod
+*.marrow
+*.dll
+*.so
+*.dylib
+*.exe
+*.pdb
+*.msav*
+*.tmp
+out/
+dist/
+target/

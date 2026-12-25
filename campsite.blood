@@ -1,0 +1,379 @@
+namespace artifacts
+
+// Deterministic underground `CampsiteFeature` and `SuspiciousChestFeature`
+// (minimalist) generator driven by `HOOK_CHUNK_GEN` in the Overworld (`dim == 0`).
+//
+// Note: `RandomizableContainer.setBlockEntityLootTable` is tracked in
+// `GAP-ART-05` so placed chests/barrels can carry lazy `artifacts:chests/campsite_*`
+// loot tables (with `enchant_with_levels` and player-luck unpacking).
+
+/// Horizontal direction helper (`0=south, 1=west, 2=north, 3=east`).
+@budget(max_heap_allocs: 0)
+pub fn dir_dx(d: u8) -> i32 {
+    if d == 1u8 { -1i32 } else if d == 3u8 { 1i32 } else { 0i32 }
+}
+
+/// Horizontal direction Z step (`0=south, 1=west, 2=north, 3=east`).
+@budget(max_heap_allocs: 0)
+pub fn dir_dz(d: u8) -> i32 {
+    if d == 0u8 { 1i32 } else if d == 2u8 { -1i32 } else { 0i32 }
+}
+
+/// Returns the clockwise horizontal direction.
+@budget(max_heap_allocs: 0)
+pub fn dir_cw(d: u8) -> u8 {
+    (d + 1u8) & 3u8
+}
+
+/// Returns the counter-clockwise horizontal direction.
+@budget(max_heap_allocs: 0)
+pub fn dir_ccw(d: u8) -> u8 {
+    (d + 3u8) & 3u8
+}
+
+/// Returns the opposite horizontal direction.
+@budget(max_heap_allocs: 0)
+pub fn dir_opp(d: u8) -> u8 {
+    (d + 2u8) & 3u8
+}
+
+/// Returns the blockstate property string for horizontal direction `d`.
+pub fn dir_name(d: u8) -> str {
+    match d & 3u8 {
+        0u8 => "south",
+        1u8 => "west",
+        2u8 => "north",
+        _ => "east",
+    }
+}
+
+priv fn state_of(name: str) -> u32 needs { marrow.WorldRead } {
+    marrow.WorldRead.block_state_id(name) ?? 0u32
+}
+
+priv fn is_air_state(state: u32, cave_air: u32, void_air: u32) -> bool {
+    state == 0u32 || (cave_air != 0u32 && state == cave_air) || (void_air != 0u32 && state == void_air)
+}
+
+priv fn is_sturdy_up(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return false }
+    let ss: [u32; 1] = [state]
+    let fs: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    if marrow.WorldRead.block_facts(ss, mut fs) == 0u32 { return false }
+    (fs[0u64].flags & marrow.BLOCK_STURDY_UP) != 0u32
+}
+
+priv fn is_solid_state(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return false }
+    let ss: [u32; 1] = [state]
+    let fs: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    if marrow.WorldRead.block_facts(ss, mut fs) == 0u32 { return false }
+    fs[0u64].box_count > 0u32 && (fs[0u64].flags & marrow.BLOCK_FLUID_ANY) == 0u32
+}
+
+priv fn put_named(dim: i32, x: i32, y: i32, z: i32, name: str) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if marrow.WorldRead.block_state_id(name) is .Some(sid) {
+        let _ = marrow.WorldWrite.set_block(dim, x, y, z, sid)
+    }
+}
+
+priv fn place_chest_or_mimic(
+    mut mimics: Vec<MimicState>,
+    ht: HashTable,
+    cfg: Config,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    facing: u8,
+    trapped_chance: f64,
+    mut rng: Rng,
+) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if rng_f64(mut rng) < cfg.general.campsite_mimic_chance {
+        let pos: marrow.Vec3d = marrow.Vec3d { x: x.to_f64() + 0.5f64, y: y.to_f64(), z: z.to_f64() + 0.5f64 }
+        let _ = mimic_spawn(mut mimics, ht, dim, pos, true, facing)
+        return
+    }
+    let fn_s: str = dir_name(facing)
+    if trapped_chance > 0.0f64 && rng_f64(mut rng) < trapped_chance {
+        put_named(dim, x, y - 1i32, z, "minecraft:tnt")
+        put_named(dim, x, y, z, "minecraft:trapped_chest[facing=$fn_s]")
+    } else {
+        put_named(dim, x, y, z, "minecraft:chest[facing=$fn_s]")
+    }
+    // Lazy `RandomizableContainer.setBlockEntityLootTable(artifacts:chests/campsite_chest)` awaits GAP-ART-05.
+}
+
+priv fn place_barrel(dim: i32, x: i32, y: i32, z: i32, mut rng: Rng) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if rng_bool(mut rng) {
+        put_named(dim, x, y, z, "minecraft:barrel[facing=up,open=false]")
+    } else {
+        let fn_s: str = dir_name(rng_next_u32(mut rng, 4u32).to_u8())
+        put_named(dim, x, y, z, "minecraft:barrel[facing=$fn_s,open=false]")
+    }
+    // Lazy `RandomizableContainer.setBlockEntityLootTable(artifacts:chests/campsite_barrel)` awaits GAP-ART-05.
+}
+
+priv fn pick_bed_color(mut rng: Rng) -> str {
+    match rng_next_u32(mut rng, 6u32) {
+        0u32 => "red",
+        1u32 => "yellow",
+        2u32 => "cyan",
+        3u32 => "gray",
+        4u32 => "magenta",
+        _ => "green",
+    }
+}
+
+priv fn place_crafting_station(dim: i32, x: i32, y: i32, z: i32, facing: u8, mut rng: Rng) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let r: u32 = rng_next_u32(mut rng, 25u32)
+    let fn_s: str = dir_name(facing)
+    if r < 5u32 { put_named(dim, x, y, z, "minecraft:crafting_table") }
+    else if r < 10u32 { put_named(dim, x, y, z, "minecraft:smithing_table") }
+    else if r < 15u32 { put_named(dim, x, y, z, "minecraft:fletching_table") }
+    else if r < 20u32 { put_named(dim, x, y, z, "minecraft:cartography_table") }
+    else if r < 22u32 { put_named(dim, x, y, z, "minecraft:anvil[facing=$fn_s]") }
+    else if r < 24u32 { put_named(dim, x, y, z, "minecraft:chipped_anvil[facing=$fn_s]") }
+    else { put_named(dim, x, y, z, "minecraft:damaged_anvil[facing=$fn_s]") }
+
+    if rng_next_u32(mut rng, 3u32) == 0u32 {
+        let dr: u32 = rng_next_u32(mut rng, 8u32)
+        if dr < 2u32 { put_named(dim, x, y + 1i32, z, "minecraft:potted_dead_bush") }
+        else if dr < 4u32 { put_named(dim, x, y + 1i32, z, "minecraft:potted_bamboo") }
+        else if dr < 6u32 { put_named(dim, x, y + 1i32, z, "minecraft:potted_red_tulip") }
+        else if dr == 6u32 { put_named(dim, x, y + 1i32, z, "minecraft:brewing_stand") }
+        else { put_named(dim, x, y + 1i32, z, "minecraft:candle_cake[lit=true]") }
+    }
+}
+
+priv fn place_furnace(dim: i32, x: i32, y: i32, z: i32, facing: u8, mut rng: Rng) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let fn_s: str = dir_name(facing)
+    let r: u32 = rng_next_u32(mut rng, 4u32)
+    if r < 2u32 { put_named(dim, x, y, z, "minecraft:furnace[facing=$fn_s,lit=false]") }
+    else if r == 2u32 { put_named(dim, x, y, z, "minecraft:blast_furnace[facing=$fn_s,lit=false]") }
+    else { put_named(dim, x, y, z, "minecraft:smoker[facing=$fn_s,lit=false]") }
+
+    if rng_bool(mut rng) {
+        let cr: u32 = rng_next_u32(mut rng, 6u32)
+        if cr < 2u32 { put_named(dim, x, y + 1i32, z, "minecraft:cobblestone_wall[up=true]") }
+        else if cr < 4u32 { put_named(dim, x, y + 1i32, z, "minecraft:cobbled_deepslate_wall[up=true]") }
+        else if cr == 4u32 { put_named(dim, x, y + 1i32, z, "minecraft:stone_brick_wall[up=true]") }
+        else { put_named(dim, x, y + 1i32, z, "minecraft:deepslate_brick_wall[up=true]") }
+    }
+}
+
+priv fn place_light_source(cfg: Config, dim: i32, x: i32, y: i32, z: i32, mut rng: Rng) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if rng_f64(mut rng) >= 0.5f64 { return }
+    if cfg.general.campsite_allow_light_sources && rng_f64(mut rng) < 0.30f64 {
+        let r: u32 = rng_next_u32(mut rng, 9u32)
+        if r < 4u32 { put_named(dim, x, y, z, "minecraft:lantern[hanging=false]") }
+        else if r < 8u32 {
+            let c: u32 = r - 3u32
+            put_named(dim, x, y, z, "minecraft:candle[candles=$c,lit=true]")
+        } else {
+            put_named(dim, x, y, z, "minecraft:soul_lantern[hanging=false]")
+        }
+    } else {
+        let c: u32 = rng_next_u32(mut rng, 4u32) + 1u32
+        put_named(dim, x, y, z, "minecraft:candle[candles=$c,lit=false]")
+    }
+}
+
+/// Places a full or minimalist campsite centered at `(ox, oy, oz)`.
+pub fn place_campsite_at(
+    mut mimics: Vec<MimicState>,
+    ht: HashTable,
+    cfg: Config,
+    dim: i32,
+    ox: i32,
+    oy: i32,
+    oz: i32,
+    mut rng: Rng,
+) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if cfg.general.campsite_minimalist {
+        let d: u8 = rng_next_u32(mut rng, 4u32).to_u8()
+        place_chest_or_mimic(mut mimics, ht, cfg, dim, ox, oy, oz, dir_opp(d), 0.0f64, mut rng)
+        return
+    }
+
+    let cave_air: u32 = state_of("minecraft:cave_air")
+    let void_air: u32 = state_of("minecraft:void_air")
+    let stone: u32 = state_of("minecraft:stone")
+    let cobble: u32 = state_of("minecraft:cobblestone")
+    let deepslate: u32 = state_of("minecraft:deepslate")
+    let cob_deep: u32 = state_of("minecraft:cobbled_deepslate")
+    let oak_planks: u32 = state_of("minecraft:oak_planks")
+
+    // Clear 5x3x5 rounded interior (excluding the 4 outer corners).
+    let dx: i32 = -2i32
+    while dx <= 2i32 {
+        let dz: i32 = -2i32
+        while dz <= 2i32 {
+            let adx: i32 = if dx < 0i32 { -dx } else { dx }
+            let adz: i32 = if dz < 0i32 { -dz } else { dz }
+            if adx < 2i32 || adz < 2i32 {
+                let dy: i32 = 0i32
+                while dy <= 2i32 {
+                    let cur: u32 = marrow.WorldRead.get_block(dim, ox + dx, oy + dy, oz + dz)
+                    if !is_air_state(cur, cave_air, void_air) {
+                        let _ = marrow.WorldWrite.set_block(dim, ox + dx, oy + dy, oz + dz, cave_air)
+                    }
+                    dy += 1i32
+                }
+                // Floor at oy - 1
+                let fl: u32 = marrow.WorldRead.get_block(dim, ox + dx, oy - 1i32, oz + dz)
+                if !is_sturdy_up(fl) {
+                    if oak_planks != 0u32 {
+                        let _ = marrow.WorldWrite.set_block(dim, ox + dx, oy - 1i32, oz + dz, oak_planks)
+                    }
+                } else if rng_bool(mut rng) {
+                    if deepslate != 0u32 && fl == deepslate && cob_deep != 0u32 {
+                        let _ = marrow.WorldWrite.set_block(dim, ox + dx, oy - 1i32, oz + dz, cob_deep)
+                    } else if stone != 0u32 && fl == stone && cobble != 0u32 {
+                        let _ = marrow.WorldWrite.set_block(dim, ox + dx, oy - 1i32, oz + dz, cobble)
+                    }
+                }
+            }
+            dz += 1i32
+        }
+        dx += 1i32
+    }
+
+    // Center campfire (10% lit when allowLightSources; 1/10 of lit is soul campfire).
+    if cfg.general.campsite_allow_light_sources && rng_f64(mut rng) < 0.10f64 {
+        if rng_next_u32(mut rng, 10u32) == 0u32 {
+            put_named(dim, ox, oy, oz, "minecraft:soul_campfire[facing=north,lit=true]")
+        } else {
+            put_named(dim, ox, oy, oz, "minecraft:campfire[facing=north,lit=true]")
+        }
+    } else {
+        put_named(dim, ox, oy, oz, "minecraft:campfire[facing=north,lit=false]")
+    }
+
+    // Side 1: 1/3 barrels, 2/3 bed + barrel + light source.
+    let d1: u8 = rng_next_u32(mut rng, 4u32).to_u8()
+    let s1x: i32 = ox + dir_dx(d1) * 2i32
+    let s1z: i32 = oz + dir_dz(d1) * 2i32
+    let cw1: u8 = dir_cw(d1)
+    let ccw1: u8 = dir_ccw(d1)
+    if rng_next_u32(mut rng, 3u32) == 0u32 {
+        let bx_arr: [i32; 3] = [s1x + dir_dx(cw1), s1x, s1x + dir_dx(ccw1)]
+        let bz_arr: [i32; 3] = [s1z + dir_dz(cw1), s1z, s1z + dir_dz(ccw1)]
+        for bi in 0u64..3u64 {
+            place_barrel(dim, bx_arr[bi], oy, bz_arr[bi], mut rng)
+            if rng_next_u32(mut rng, 3u32) == 0u32 {
+                place_barrel(dim, bx_arr[bi], oy + 1i32, bz_arr[bi], mut rng)
+            }
+        }
+    } else {
+        let bd: u8 = if rng_bool(mut rng) { cw1 } else { ccw1 }
+        let bdn: str = dir_name(bd)
+        let col: str = pick_bed_color(mut rng)
+        put_named(dim, s1x, oy, s1z, "minecraft:${col}_bed[facing=$bdn,part=head]")
+        put_named(dim, s1x - dir_dx(bd), oy, s1z - dir_dz(bd), "minecraft:${col}_bed[facing=$bdn,part=foot]")
+        let brx: i32 = s1x + dir_dx(bd)
+        let brz: i32 = s1z + dir_dz(bd)
+        place_barrel(dim, brx, oy, brz, mut rng)
+        place_light_source(cfg, dim, brx, oy + 1i32, brz, mut rng)
+    }
+
+    // Side 2: shuffled crafting station, furnace, and chest/mimic.
+    let d2: u8 = if rng_bool(mut rng) { cw1 } else { ccw1 }
+    let s2x: i32 = ox + dir_dx(d2) * 2i32
+    let s2z: i32 = oz + dir_dz(d2) * 2i32
+    let cw2: u8 = dir_cw(d2)
+    let px: [i32; 3] = [s2x + dir_dx(cw2), s2x, s2x - dir_dx(cw2)]
+    let pz: [i32; 3] = [s2z + dir_dz(cw2), s2z, s2z - dir_dz(cw2)]
+    let order: [u64; 3] = [0u64, 1u64, 2u64]
+    let j2: u64 = rng_next_u32(mut rng, 3u32).to_u64()
+    let tmp2: u64 = order[2u64]; order[2u64] = order[j2]; order[j2] = tmp2
+    let j1: u64 = rng_next_u32(mut rng, 2u32).to_u64()
+    let tmp1: u64 = order[1u64]; order[1u64] = order[j1]; order[j1] = tmp1
+
+    let inward: u8 = dir_opp(d2)
+    place_crafting_station(dim, px[order[0u64]], oy, pz[order[0u64]], inward, mut rng)
+    place_furnace(dim, px[order[1u64]], oy, pz[order[1u64]], inward, mut rng)
+    place_chest_or_mimic(mut mimics, ht, cfg, dim, px[order[2u64]], oy, pz[order[2u64]], inward, 0.125f64, mut rng)
+}
+
+/// Runs upstream-equivalent campsite placement attempts for a newly generated Overworld chunk `(cx, cz)`.
+pub fn try_generate_campsites_in_chunk(
+    mut mimics: Vec<MimicState>,
+    ht: HashTable,
+    cfg: Config,
+    world_seed: u64,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+) -> u32 needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if dim != 0i32 || cfg.general.campsite_count <= 0i32 { return 0u32 }
+    let min_y: i32 = cfg.general.campsite_min_y
+    let max_y: i32 = cfg.general.campsite_max_y
+    if max_y < min_y { return 0u32 }
+
+    let rng: Rng = rng_new(chunk_seed(world_seed, dim, cx, cz))
+    let cave_air: u32 = state_of("minecraft:cave_air")
+    let void_air: u32 = state_of("minecraft:void_air")
+    let placed: u32 = 0u32
+    let attempts: i32 = cfg.general.campsite_count
+    let a: i32 = 0i32
+    while a < attempts {
+        a += 1i32
+        // `minecraft:rarity_filter` chance = 10.
+        if rng_next_u32(mut rng, 10u32) != 0u32 { continue }
+        // Keep origin in [2..=13] inside the chunk so the 5x5 footprint stays inside the ingested chunk.
+        let ox: i32 = cx * 16i32 + rng_range_i32(mut rng, 2i32, 13i32)
+        let oz: i32 = cz * 16i32 + rng_range_i32(mut rng, 2i32, 13i32)
+        let sy: i32 = rng_range_i32(mut rng, min_y, max_y)
+
+        // `environment_scan` down up to 8 blocks through air onto a solid block.
+        let found_y: i32 = -9999i32
+        let step: i32 = 0i32
+        while step <= 8i32 {
+            let cy: i32 = sy - step
+            if cy <= -63i32 { break }
+            let st: u32 = marrow.WorldRead.get_block(dim, ox, cy, oz)
+            if is_solid_state(st) {
+                if step > 0i32 { found_y = cy + 1i32 }
+                break
+            }
+            if !is_air_state(st, cave_air, void_air) { break }
+            step += 1i32
+        }
+        if found_y == -9999i32 { continue }
+
+        // `CeilingHeightFilter(max_height = 6)`.
+        let has_ceil: bool = false
+        let ch: i32 = 1i32
+        while ch <= 6i32 {
+            let cst: u32 = marrow.WorldRead.get_block(dim, ox, found_y + ch, oz)
+            if !is_air_state(cst, cave_air, void_air) {
+                has_ceil = true
+                break
+            }
+            ch += 1i32
+        }
+        if !has_ceil { continue }
+
+        // `SurfaceFlatnessFilter` (>= 6 sturdy-below + air positions in 5x5).
+        let flat: u32 = 0u32
+        let dx: i32 = -2i32
+        while dx <= 2i32 {
+            let dz: i32 = -2i32
+            while dz <= 2i32 {
+                let here: u32 = marrow.WorldRead.get_block(dim, ox + dx, found_y, oz + dz)
+                let below: u32 = marrow.WorldRead.get_block(dim, ox + dx, found_y - 1i32, oz + dz)
+                if is_air_state(here, cave_air, void_air) && is_sturdy_up(below) {
+                    flat += 1u32
+                }
+                dz += 1i32
+            }
+            dx += 1i32
+        }
+        if flat < 6u32 { continue }
+
+        place_campsite_at(mut mimics, ht, cfg, dim, ox, found_y, oz, mut rng)
+        placed += 1u32
+    }
+    placed
+}

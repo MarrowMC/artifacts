@@ -1,0 +1,35 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "cases": [
+      {
+        "when": "wl",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/steadfast_spikes_wl"
+        }
+      },
+      {
+        "when": "wr",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/steadfast_spikes_wr"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:condition",
+      "on_false": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/steadfast_spikes"
+      },
+      "on_true": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/steadfast_spikes_broken"
+      },
+      "property": "minecraft:broken"
+    }
+  }
+}

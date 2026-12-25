@@ -1,0 +1,49 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "cases": [
+      {
+        "when": "wl",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/onion_ring_wl"
+        }
+      },
+      {
+        "when": "wr",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/onion_ring_wr"
+        }
+      },
+      {
+        "when": "sl",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/onion_ring_sl"
+        }
+      },
+      {
+        "when": "sr",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/onion_ring_sr"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:condition",
+      "on_false": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/onion_ring"
+      },
+      "on_true": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/onion_ring_broken"
+      },
+      "property": "minecraft:broken"
+    }
+  }
+}

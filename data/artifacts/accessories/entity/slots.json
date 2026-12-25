@@ -1,0 +1,23 @@
+{
+  "replace": false,
+  "entities": [
+    "minecraft:husk",
+    "minecraft:skeleton",
+    "minecraft:zombie",
+    "minecraft:drowned",
+    "minecraft:stray",
+    "minecraft:bogged",
+    "minecraft:parched",
+    "minecraft:wither_skeleton",
+    "minecraft:piglin",
+    "minecraft:piglin_brute",
+    "minecraft:zombified_piglin"
+  ],
+  "slots": [
+    "hat",
+    "necklace",
+    "hand",
+    "belt",
+    "shoes"
+  ]
+}

@@ -1,0 +1,219 @@
+{
+  "texture_size": [
+    64,
+    32
+  ],
+  "textures": {
+    "0": "artifacts:entity/wearable/pickaxe_heater/pickaxe_heater_slim_overlay",
+    "particle": "artifacts:entity/wearable/pickaxe_heater/pickaxe_heater_slim_overlay"
+  },
+  "elements": [
+    {
+      "from": [
+        6.49,
+        -2.51,
+        5.49
+      ],
+      "to": [
+        10.51,
+        10.51,
+        10.51
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            5,
+            2,
+            5.75,
+            8
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            6.75,
+            2,
+            7.5,
+            8
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            4,
+            2,
+            5,
+            8
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            5.75,
+            2,
+            6.75,
+            8
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            5.75,
+            2,
+            5,
+            0
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            6.5,
+            0,
+            5.75,
+            2
+          ],
+          "texture": "#0"
+        }
+      },
+      "light_emission": 15
+    },
+    {
+      "from": [
+        6.24,
+        -2.76,
+        5.24
+      ],
+      "to": [
+        10.76,
+        10.76,
+        10.76
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            5,
+            10,
+            5.75,
+            16
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            6.75,
+            10,
+            7.5,
+            16
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            4,
+            10,
+            5,
+            16
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            5.75,
+            10,
+            6.75,
+            16
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            5.75,
+            10,
+            5,
+            8
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            6.5,
+            8,
+            5.75,
+            10
+          ],
+          "texture": "#0"
+        }
+      },
+      "light_emission": 15
+    },
+    {
+      "from": [
+        10.49,
+        -1.4267,
+        6.74
+      ],
+      "to": [
+        11.51,
+        0.76,
+        9.26
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            12.5,
+            1,
+            12.75,
+            2
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            13.25,
+            1,
+            13.5,
+            2
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            12,
+            1,
+            12.5,
+            2
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            12.75,
+            1,
+            13.25,
+            2
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            12.75,
+            1,
+            12.5,
+            0
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            13,
+            0,
+            12.75,
+            1
+          ],
+          "texture": "#0"
+        }
+      },
+      "light_emission": 15
+    }
+  ]
+}

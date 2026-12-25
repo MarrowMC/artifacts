@@ -1,0 +1,150 @@
+{
+  "texture_size": [
+    32,
+    32
+  ],
+  "textures": {
+    "0": "artifacts:entity/wearable/fire_gauntlet/fire_gauntlet_slim_overlay",
+    "particle": "artifacts:entity/wearable/fire_gauntlet/fire_gauntlet_slim_overlay"
+  },
+  "elements": [
+    {
+      "from": [
+        6.49,
+        -2.51,
+        5.49
+      ],
+      "to": [
+        10.51,
+        10.51,
+        10.51
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            10,
+            2,
+            11.5,
+            8
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            13.5,
+            2,
+            15,
+            8
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            8,
+            2,
+            10,
+            8
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            11.5,
+            2,
+            13.5,
+            8
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            11.5,
+            2,
+            10,
+            0
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            13,
+            0,
+            11.5,
+            2
+          ],
+          "texture": "#0"
+        }
+      },
+      "light_emission": 15
+    },
+    {
+      "from": [
+        6.24,
+        -2.76,
+        5.24
+      ],
+      "to": [
+        10.76,
+        10.76,
+        10.76
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            10,
+            10,
+            11.5,
+            16
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            13.5,
+            10,
+            15,
+            16
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            8,
+            10,
+            10,
+            16
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            11.5,
+            10,
+            13.5,
+            16
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            11.5,
+            10,
+            10,
+            8
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            13,
+            8,
+            11.5,
+            10
+          ],
+          "texture": "#0"
+        }
+      },
+      "light_emission": 15
+    }
+  ]
+}

@@ -1,0 +1,376 @@
+namespace artifacts
+
+// Native `kit_vanilla` 3-tab configuration screen (`General`, `Client`, `Items`)
+// matching Minecraft's integer-pixel bevel grammar: sharp 0px corners, fused
+// stone tabs, single recessed inset well, flat list rows, and chunky scrollbar.
+
+/// Session-only state for the Artifacts configuration screen (never persisted).
+@derive(Copy)
+pub struct ConfigScreenState {
+    /// `true` while `CONFIG_SCREEN_ID` is open.
+    pub open: bool
+    /// Active tab (`0` = General, `1` = Client, `2` = Items).
+    pub tab: u8
+    /// Selected artifact index (`1..=48`) on the `Items` tab, or `0` for the item list.
+    pub selected_item: u8
+    /// Working copy edited before pressing `Save`.
+    pub draft: Config
+    /// `true` when `Save` was clicked this frame.
+    pub want_save: bool
+    /// `true` when `Cancel` was clicked this frame.
+    pub want_cancel: bool
+}
+
+/// Returns a closed `ConfigScreenState`.
+@budget(max_heap_allocs: 0)
+pub fn config_screen_new() -> ConfigScreenState {
+    ConfigScreenState {
+        open: false
+        tab: 0u8
+        selected_item: 0u8
+        draft: config_default()
+        want_save: false
+        want_cancel: false
+    }
+}
+
+/// Opens `cs` with a fresh draft copy of `cfg`.
+@budget(max_heap_allocs: 0)
+pub fn config_screen_begin(mut cs: ConfigScreenState, cfg: Config) {
+    cs.open = true
+    cs.tab = 0u8
+    cs.selected_item = 0u8
+    cs.draft = cfg
+    cs.want_save = false
+    cs.want_cancel = false
+}
+
+priv fn draw_backdrop(vw: f32, vh: f32) needs { marrow.Ui } {
+    marrow.Ui.push_layer(.Bg)
+    marrow.Ui.surface(marrow.rect(0.0f32, 0.0f32, vw, vh), marrow.SurfaceStyle {
+        mode: 0u8
+        rgba0: 0x000000A0u32
+        rgba1: 0x000000A0u32
+        radius_px: 0u8
+        border_half_px: 0u8
+        uv: (0u16, 0u16, 0u16, 0u16)
+        aux: (0u8, 0u8, 0u8, 0u8)
+        flags: 0u8
+    })
+    marrow.Ui.pop_layer()
+}
+
+priv fn play_click(ht: HashTable) needs { marrow.Ui } {
+    let _ = marrow.Ui.play_client_sound(ht.snd_click, 0u8, 0.25f32, 1.0f32, true, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 })
+}
+
+priv fn slider_i32(th: kit_vanilla.VanillaTheme, id: str, label: str, val: i32, lo: i32, hi: i32, step: i32, r: marrow.Rect) -> i32 needs { marrow.Ui } {
+    let out: f32 = kit_vanilla.mc_slider_sdk(th, id, "$label: $val", val.to_f32(), lo.to_f32(), hi.to_f32(), step.to_f32(), r)
+    clamp_i32(std.f32.floor(out + 0.5f32).to_i32(), lo, hi)
+}
+
+priv fn slider_pct(th: kit_vanilla.VanillaTheme, id: str, label: str, val: f64, lo: f64, hi: f64, step: f64, r: marrow.Rect) -> f64 needs { marrow.Ui } {
+    let p100: f64 = std.f64.floor(val * 10000.0f64 + 0.5f64) / 100.0f64
+    let whole: i32 = p100.to_i32()
+    let lbl: str = if std.f64.abs(p100 - whole.to_f64()) < 0.005f64 { "$label: $whole%" } else { "$label: $p100%" }
+    let out: f32 = kit_vanilla.mc_slider_sdk(th, id, lbl, val.to_f32(), lo.to_f32(), hi.to_f32(), step.to_f32(), r)
+    clamp_f64(out.to_f64(), lo, hi, val)
+}
+
+priv fn slider_f64(th: kit_vanilla.VanillaTheme, id: str, label: str, val: f64, lo: f64, hi: f64, step: f64, r: marrow.Rect) -> f64 needs { marrow.Ui } {
+    let disp: f64 = std.f64.floor(val * 100.0f64 + 0.5f64) / 100.0f64
+    let out: f32 = kit_vanilla.mc_slider_sdk(th, id, "$label: $disp", val.to_f32(), lo.to_f32(), hi.to_f32(), step.to_f32(), r)
+    clamp_f64(out.to_f64(), lo, hi, val)
+}
+
+priv fn draw_item_detail(
+    th: kit_vanilla.VanillaTheme,
+    ht: HashTable,
+    mut cs: ConfigScreenState,
+    x: f32,
+    w: f32,
+    y0: f32,
+    row_h: f32,
+) needs { marrow.Ui } {
+    let idx: u8 = cs.selected_item
+    let y: f32 = y0
+    let name: str = item_display_name(idx)
+    if kit_vanilla.mc_button_sdk(th, "art.cfg.back", "< Back", true, marrow.rect(x, y, 52.0f32, 17.0f32)) {
+        play_click(ht)
+        cs.selected_item = 0u8
+        marrow.Ui.set_scroll_offset("art.cfg.scroll", 0.0f32)
+        return
+    }
+    let iv: marrow.ItemView = marrow.item_view_empty()
+    iv.id = item_full_id(idx)
+    iv.count = 1u32
+    iv.key = ht.items[idx.to_u64()]
+    marrow.Ui.item("art.cfg.sel_icon", iv, marrow.rect(x + 58.0f32, y, 16.0f32, 16.0f32))
+    kit_vanilla.mc_label_styled_sdk("art.cfg.sel_name", name, x + 78.0f32, y + 4.0f32, 1.0f32, 0xFFFF_FFFFu32, true)
+    y += row_h + 2.0f32
+
+    let gen: bool = config_can_generate(cs.draft, idx)
+    let ngen: bool = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.gen", "Generate as Loot", gen, marrow.rect(x, y, w, 17.0f32))
+    config_set_generate(mut cs.draft, idx, ngen)
+    y += row_h
+
+    if idx == IT_UMBRELLA {
+        cs.draft.items.umbrella_is_glider = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.ug", "Is Glider", cs.draft.items.umbrella_is_glider, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.umbrella_is_shield = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.us", "Is Shield", cs.draft.items.umbrella_is_shield, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_EVERLASTING_BEEF {
+        cs.draft.items.beef_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.be", "Enabled", cs.draft.items.beef_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.beef_cooldown = slider_i32(th, "art.cfg.it.bc", "Cooldown (s)", cs.draft.items.beef_cooldown, 0i32, 120i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.beef_drop_rate = slider_pct(th, "art.cfg.it.bd", "Cow Drop Rate", cs.draft.items.beef_drop_rate, 0.0f64, 1.0f64, 0.001f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_ETERNAL_STEAK {
+        cs.draft.items.steak_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.se", "Enabled", cs.draft.items.steak_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.steak_cooldown = slider_i32(th, "art.cfg.it.sc", "Cooldown (s)", cs.draft.items.steak_cooldown, 0i32, 120i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CRYSTAL_HEART {
+        cs.draft.items.crystal_heart_health = slider_f64(th, "art.cfg.it.ch", "Health Bonus", cs.draft.items.crystal_heart_health, 0.0f64, 40.0f64, 2.0f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CHARM_OF_SHRINKING {
+        cs.draft.items.shrinking_scale = slider_pct(th, "art.cfg.it.sh", "Scale Modifier", cs.draft.items.shrinking_scale, -0.8f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CHARM_OF_SINKING {
+        cs.draft.items.sinking_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.ske", "Enabled", cs.draft.items.sinking_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.sinking_underwater_fall_damage = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.skf", "Underwater Fall Damage", cs.draft.items.sinking_underwater_fall_damage, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.sinking_oxygen_bonus = slider_f64(th, "art.cfg.it.sko", "Oxygen Bonus", cs.draft.items.sinking_oxygen_bonus, 0.0f64, 10.0f64, 0.5f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CLOUD_IN_A_BOTTLE {
+        cs.draft.items.cloud_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.ce", "Enabled", cs.draft.items.cloud_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.cloud_safe_fall = slider_f64(th, "art.cfg.it.cf", "Safe Fall Bonus", cs.draft.items.cloud_safe_fall, 0.0f64, 20.0f64, 1.0f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.cloud_sprint_vy = slider_pct(th, "art.cfg.it.cvy", "Sprint Vertical", cs.draft.items.cloud_sprint_vy, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.cloud_sprint_vh = slider_pct(th, "art.cfg.it.cvh", "Sprint Horizontal", cs.draft.items.cloud_sprint_vh, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_BUNNY_HOPPERS {
+        cs.draft.items.bunny_modify_hurt_sounds = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.bh", "Modify Hurt Sounds", cs.draft.items.bunny_modify_hurt_sounds, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.bunny_jump_strength = slider_pct(th, "art.cfg.it.bj", "Jump Strength", cs.draft.items.bunny_jump_strength, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.bunny_safe_fall = slider_f64(th, "art.cfg.it.bs", "Safe Fall Bonus", cs.draft.items.bunny_safe_fall, 0.0f64, 30.0f64, 1.0f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_KITTY_SLIPPERS {
+        cs.draft.items.kitty_modify_hurt_sounds = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.kh", "Modify Hurt Sounds", cs.draft.items.kitty_modify_hurt_sounds, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.kitty_repel_creepers = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.kc", "Repel Creepers", cs.draft.items.kitty_repel_creepers, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.kitty_repel_phantoms = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.kp", "Repel Phantoms", cs.draft.items.kitty_repel_phantoms, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_WHOOPEE_CUSHION {
+        cs.draft.items.whoopee_fart_chance = slider_pct(th, "art.cfg.it.wf", "Fart Chance", cs.draft.items.whoopee_fart_chance, 0.0f64, 1.0f64, 0.02f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_POWER_GLOVE {
+        cs.draft.items.power_glove_damage = slider_f64(th, "art.cfg.it.pg", "Attack Damage", cs.draft.items.power_glove_damage, 0.0f64, 20.0f64, 0.5f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_FERAL_CLAWS {
+        cs.draft.items.feral_attack_speed = slider_pct(th, "art.cfg.it.fc", "Attack Speed", cs.draft.items.feral_attack_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_FIRE_GAUNTLET {
+        cs.draft.items.fire_gauntlet_duration = slider_f64(th, "art.cfg.it.fg", "Fire Duration (s)", cs.draft.items.fire_gauntlet_duration, 0.0f64, 30.0f64, 1.0f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_POCKET_PISTON {
+        cs.draft.items.pocket_piston_knockback = slider_f64(th, "art.cfg.it.pp", "Knockback Bonus", cs.draft.items.pocket_piston_knockback, 0.0f64, 4.0f64, 0.25f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_DIGGING_CLAWS {
+        cs.draft.items.digging_speed = slider_pct(th, "art.cfg.it.ds", "Break Speed", cs.draft.items.digging_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        let t: i32 = slider_i32(th, "art.cfg.it.dt", "Tool Tier (0-5)", cs.draft.items.digging_tier.to_i32(), 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+        cs.draft.items.digging_tier = t.to_u8()
+    } else if idx == IT_VAMPIRIC_GLOVE {
+        cs.draft.items.vampiric_ratio = slider_pct(th, "art.cfg.it.vr", "Absorption Ratio", cs.draft.items.vampiric_ratio, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.vampiric_chance = slider_pct(th, "art.cfg.it.vc", "Absorption Chance", cs.draft.items.vampiric_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.vampiric_max_heal = slider_i32(th, "art.cfg.it.vm", "Max Heal/Hit", cs.draft.items.vampiric_max_heal, 0i32, 20i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_RUNNING_SHOES {
+        cs.draft.items.running_speed = slider_pct(th, "art.cfg.it.rs", "Sprint Speed", cs.draft.items.running_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.running_step_height = slider_f64(th, "art.cfg.it.rh", "Sprint Step", cs.draft.items.running_step_height, 0.0f64, 2.0f64, 0.25f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_SNOWSHOES {
+        cs.draft.items.snowshoes_powder_snow = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sp", "Walk on Powder Snow", cs.draft.items.snowshoes_powder_snow, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.snowshoes_speed = slider_pct(th, "art.cfg.it.ss", "Snow Speed", cs.draft.items.snowshoes_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_STEADFAST_SPIKES {
+        cs.draft.items.spikes_knockback_res = slider_pct(th, "art.cfg.it.kr", "Knockback Res", cs.draft.items.spikes_knockback_res, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.spikes_slip_res = slider_pct(th, "art.cfg.it.sr", "Slip Resistance", cs.draft.items.spikes_slip_res, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_UNIVERSAL_ATTRACTOR {
+        cs.draft.items.attractor_level = slider_i32(th, "art.cfg.it.ua", "Magnetism Level", cs.draft.items.attractor_level, 0i32, 10i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CHORUS_TOTEM {
+        cs.draft.items.chorus_totem_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.cte", "Enabled", cs.draft.items.chorus_totem_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.chorus_totem_health = slider_i32(th, "art.cfg.it.cth", "Health Restored", cs.draft.items.chorus_totem_health, 0i32, 40i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_HELIUM_FLAMINGO {
+        cs.draft.items.flamingo_flight_duration = slider_i32(th, "art.cfg.it.hf", "Flight (s)", cs.draft.items.flamingo_flight_duration, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.flamingo_recharge_duration = slider_i32(th, "art.cfg.it.hr", "Recharge (s)", cs.draft.items.flamingo_recharge_duration, 1i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.flamingo_cooldown = slider_i32(th, "art.cfg.it.hc", "Cooldown (s)", cs.draft.items.flamingo_cooldown, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_OBSIDIAN_SKULL {
+        cs.draft.items.obsidian_duration = slider_i32(th, "art.cfg.it.od", "Fire Res (s)", cs.draft.items.obsidian_duration, 0i32, 120i32, 5i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.obsidian_cooldown = slider_i32(th, "art.cfg.it.oc", "Cooldown (s)", cs.draft.items.obsidian_cooldown, 0i32, 180i32, 5i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_PANIC_NECKLACE {
+        cs.draft.items.panic_speed_level = slider_i32(th, "art.cfg.it.pl", "Speed Level", cs.draft.items.panic_speed_level, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.panic_speed_duration = slider_i32(th, "art.cfg.it.pd", "Duration (s)", cs.draft.items.panic_speed_duration, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.panic_cooldown = slider_i32(th, "art.cfg.it.pc", "Cooldown (s)", cs.draft.items.panic_cooldown, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_ANTIDOTE_VESSEL {
+        cs.draft.items.antidote_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.ae", "Enabled", cs.draft.items.antidote_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.antidote_max_duration = slider_i32(th, "art.cfg.it.ad", "Max Duration (s)", cs.draft.items.antidote_max_duration, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_WARP_DRIVE {
+        cs.draft.items.warp_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.we", "Enabled", cs.draft.items.warp_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.warp_nullify_damage = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.wn", "Nullify Pearl Damage", cs.draft.items.warp_nullify_damage, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.warp_hunger_cost = slider_i32(th, "art.cfg.it.wh", "Hunger Cost", cs.draft.items.warp_hunger_cost, 0i32, 20i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.warp_cooldown = slider_i32(th, "art.cfg.it.wc", "Cooldown (s)", cs.draft.items.warp_cooldown, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_PICKAXE_HEATER {
+        cs.draft.items.pickaxe_heater_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.phe", "Enabled", cs.draft.items.pickaxe_heater_enabled, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_SCARF_OF_INVISIBILITY {
+        cs.draft.items.scarf_invis_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sie", "Enabled", cs.draft.items.scarf_invis_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.scarf_hide_when_invisible = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sih", "Hide When Invisible", cs.draft.items.scarf_hide_when_invisible, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.scarf_hide_effect_particles = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sip", "Hide Effect Particles", cs.draft.items.scarf_hide_effect_particles, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_NIGHT_VISION_GOGGLES {
+        cs.draft.items.nvg_strength = slider_pct(th, "art.cfg.it.nvg", "Strength", cs.draft.items.nvg_strength, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_SNORKEL {
+        cs.draft.items.snorkel_infinite = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sni", "Infinite", cs.draft.items.snorkel_infinite, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.snorkel_duration = slider_i32(th, "art.cfg.it.snd", "Duration (s)", cs.draft.items.snorkel_duration, 0i32, 120i32, 5i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_LUCKY_SCARF {
+        cs.draft.items.lucky_scarf_fortune = slider_i32(th, "art.cfg.it.ls", "Fortune Bonus", cs.draft.items.lucky_scarf_fortune, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_SUPERSTITIOUS_HAT {
+        cs.draft.items.superstitious_looting = slider_i32(th, "art.cfg.it.sl", "Looting Bonus", cs.draft.items.superstitious_looting, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_COWBOY_HAT {
+        cs.draft.items.cowboy_mount_speed = slider_pct(th, "art.cfg.it.cb", "Mount Speed", cs.draft.items.cowboy_mount_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_ROOTED_BOOTS {
+        cs.draft.items.rooted_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.rbe", "Enabled", cs.draft.items.rooted_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.rooted_grow_plants = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.rbg", "Grow Plants on Eat", cs.draft.items.rooted_grow_plants, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.rooted_duration = slider_i32(th, "art.cfg.it.rbd", "Seconds/Food", cs.draft.items.rooted_duration, 1i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_ONION_RING {
+        cs.draft.items.onion_haste_level = slider_i32(th, "art.cfg.it.ol", "Haste Level", cs.draft.items.onion_haste_level, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.onion_duration_per_food = slider_i32(th, "art.cfg.it.od", "Sec/Food Point", cs.draft.items.onion_duration_per_food, 0i32, 30i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_SHOCK_PENDANT {
+        cs.draft.items.shock_cancel_lightning = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.shl", "Cancel Lightning", cs.draft.items.shock_cancel_lightning, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.shock_chance = slider_pct(th, "art.cfg.it.shc", "Strike Chance", cs.draft.items.shock_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.shock_cooldown = slider_i32(th, "art.cfg.it.shd", "Cooldown (s)", cs.draft.items.shock_cooldown, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_FLAME_PENDANT {
+        cs.draft.items.flame_grant_fire_res = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.flr", "Grant Fire Res", cs.draft.items.flame_grant_fire_res, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.flame_chance = slider_pct(th, "art.cfg.it.flc", "Strike Chance", cs.draft.items.flame_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.flame_duration = slider_i32(th, "art.cfg.it.fld", "Fire Duration (s)", cs.draft.items.flame_duration, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_THORN_PENDANT {
+        cs.draft.items.thorn_chance = slider_pct(th, "art.cfg.it.thc", "Strike Chance", cs.draft.items.thorn_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.thorn_min_damage = slider_i32(th, "art.cfg.it.thn", "Min Damage", cs.draft.items.thorn_min_damage, 0i32, 20i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.thorn_max_damage = slider_i32(th, "art.cfg.it.thx", "Max Damage", cs.draft.items.thorn_max_damage, 0i32, 20i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_WITHERED_BRACELET {
+        cs.draft.items.withered_chance = slider_pct(th, "art.cfg.it.wbc", "Wither Chance", cs.draft.items.withered_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.withered_level = slider_i32(th, "art.cfg.it.wbl", "Wither Level", cs.draft.items.withered_level, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.withered_duration = slider_i32(th, "art.cfg.it.wbd", "Duration (s)", cs.draft.items.withered_duration, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_STRIDER_SHOES {
+        cs.draft.items.strider_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.ste", "Enabled", cs.draft.items.strider_enabled, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.strider_cancel_hot_floor = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.sth", "Cancel Hot Floor", cs.draft.items.strider_cancel_hot_floor, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_AQUA_DASHERS {
+        cs.draft.items.aqua_dashers_enabled = kit_vanilla.mc_toggle_sdk(th, "art.cfg.it.aqe", "Enabled", cs.draft.items.aqua_dashers_enabled, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_FLIPPERS {
+        cs.draft.items.flippers_swim_speed = slider_pct(th, "art.cfg.it.flp", "Swim Speed", cs.draft.items.flippers_swim_speed, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_GOLDEN_HOOK {
+        cs.draft.items.golden_hook_xp = slider_pct(th, "art.cfg.it.gh", "Entity XP Bonus", cs.draft.items.golden_hook_xp, 0.0f64, 2.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_VILLAGER_HAT {
+        cs.draft.items.villager_reputation = slider_f64(th, "art.cfg.it.vh", "Reputation Bonus", cs.draft.items.villager_reputation, 0.0f64, 200.0f64, 5.0f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_ANGLERS_HAT {
+        cs.draft.items.anglers_luck = slider_i32(th, "art.cfg.it.al", "Luck of the Sea", cs.draft.items.anglers_luck, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.anglers_lure = slider_i32(th, "art.cfg.it.au", "Lure Bonus", cs.draft.items.anglers_lure, 0i32, 5i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_CROSS_NECKLACE {
+        cs.draft.items.cross_invuln_ticks = slider_f64(th, "art.cfg.it.cn", "Invuln Ticks", cs.draft.items.cross_invuln_ticks, 0.0f64, 60.0f64, 5.0f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.cross_cooldown = slider_i32(th, "art.cfg.it.cc", "Cooldown (s)", cs.draft.items.cross_cooldown, 0i32, 60i32, 1i32, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_PLASTIC_DRINKING_HAT {
+        cs.draft.items.plastic_drink_speed = slider_pct(th, "art.cfg.it.pdd", "Drink Speed", cs.draft.items.plastic_drink_speed, 0.0f64, 4.0f64, 0.1f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.plastic_eat_speed = slider_pct(th, "art.cfg.it.pde", "Eat Speed", cs.draft.items.plastic_eat_speed, 0.0f64, 4.0f64, 0.1f64, marrow.rect(x, y, w, 17.0f32))
+    } else if idx == IT_NOVELTY_DRINKING_HAT {
+        cs.draft.items.novelty_drink_speed = slider_pct(th, "art.cfg.it.ndd", "Drink Speed", cs.draft.items.novelty_drink_speed, 0.0f64, 4.0f64, 0.1f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.items.novelty_eat_speed = slider_pct(th, "art.cfg.it.nde", "Eat Speed", cs.draft.items.novelty_eat_speed, 0.0f64, 4.0f64, 0.1f64, marrow.rect(x, y, w, 17.0f32))
+    }
+}
+
+/// Draws the Artifacts configuration screen for the current frame.
+pub fn render_config_screen(mut cs: ConfigScreenState, ht: HashTable) needs { marrow.Ui } {
+    let (vw, vh) = marrow.Ui.viewport()
+    if vw < 120.0f32 || vh < 100.0f32 { return }
+    let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
+
+    draw_backdrop(vw, vh)
+
+    let pw: f32 = if vw < 364.0f32 { std.f32.floor(vw - 16.0f32) } else { 344.0f32 }
+    let ph: f32 = if vh < 276.0f32 { std.f32.floor(vh - 20.0f32) } else { 256.0f32 }
+    let px: f32 = std.f32.floor((vw - pw) * 0.5f32)
+    let py: f32 = std.f32.floor((vh - ph) * 0.5f32)
+    let panel: marrow.Rect = marrow.rect(px, py, pw, ph)
+    marrow.Ui.r#region("artifacts.config.panel", panel, true)
+    kit_vanilla.container_panel_sdk(th, "art.cfg.panel", "Artifacts Config", panel)
+
+    // 3 fused stone tabs.
+    let tabs: [str; 3] = ["General", "Client", "Items (48)"]
+    let tab_w: f32 = std.f32.floor((pw - 16.0f32 - 4.0f32) / 3.0f32)
+    let tab_y: f32 = py + 18.0f32
+    for ti in 0u64..3u64 {
+        let tr: marrow.Rect = marrow.rect(px + 8.0f32 + ti.to_f32() * (tab_w + 2.0f32), tab_y, tab_w, 16.0f32)
+        if kit_vanilla.mc_tab_sdk(th, "art.cfg.tab.$ti", tabs[ti], cs.tab == ti.to_u8(), tr) {
+            play_click(ht)
+            cs.tab = ti.to_u8()
+            cs.selected_item = 0u8
+            marrow.Ui.set_scroll_offset("art.cfg.scroll", 0.0f32)
+        }
+    }
+
+    let well_r: marrow.Rect = marrow.rect(px + 8.0f32, tab_y + 16.0f32, pw - 16.0f32, ph - 62.0f32)
+    let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "art.cfg.well", well_r)
+    let row_h: f32 = 20.0f32
+    let rows: u32 = if cs.tab == 0u8 { 10u32 }
+        else if cs.tab == 1u8 { 7u32 }
+        else if cs.selected_item == 0u8 { 48u32 }
+        else { 7u32 }
+    let content_h: f32 = rows.to_f32() * row_h + 6.0f32
+    let sy: f32 = marrow.Ui.scroll_offset("art.cfg.scroll", inner, content_h, inner.h, 20.0f32)
+    let sb_r: marrow.Rect = marrow.rect(inner.x + inner.w - 8.0f32, inner.y + 1.0f32, 7.0f32, inner.h - 2.0f32)
+    let nsy: f32 = kit_vanilla.mc_scrollbar_sdk(th, "art.cfg.sb", sb_r, inner.h, content_h, sy)
+    if nsy != sy { marrow.Ui.set_scroll_offset("art.cfg.scroll", nsy) }
+
+    let clip_r: marrow.Rect = marrow.rect(inner.x + 2.0f32, inner.y + 2.0f32, inner.w - 12.0f32, inner.h - 4.0f32)
+    marrow.Ui.push_clip(clip_r)
+    let x: f32 = clip_r.x + 2.0f32
+    let w: f32 = clip_r.w - 4.0f32
+    let y: f32 = std.f32.floor(clip_r.y + 1.0f32 - nsy)
+
+    if cs.tab == 0u8 {
+        cs.draft.general.artifact_rarity = slider_f64(th, "art.cfg.g.rar", "Artifact Rarity", cs.draft.general.artifact_rarity, 0.0f64, 10.0f64, 0.1f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.archaeology_chance = slider_pct(th, "art.cfg.g.arch", "Archaeology Chance", cs.draft.general.archaeology_chance, 0.0f64, 1.0f64, 0.0025f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.entity_equipment_chance = slider_pct(th, "art.cfg.g.eq", "Mob Equip Chance", cs.draft.general.entity_equipment_chance, 0.0f64, 0.25f64, 0.0005f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_count = slider_i32(th, "art.cfg.g.cc", "Campsite Attempts", cs.draft.general.campsite_count, 0i32, 100i32, 1i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_min_y = slider_i32(th, "art.cfg.g.cmin", "Campsite Min Y", cs.draft.general.campsite_min_y, -64i32, 64i32, 2i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_max_y = slider_i32(th, "art.cfg.g.cmax", "Campsite Max Y", cs.draft.general.campsite_max_y, -64i32, 128i32, 2i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_mimic_chance = slider_pct(th, "art.cfg.g.cm", "Mimic Chance", cs.draft.general.campsite_mimic_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_allow_light_sources = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cl", "Campsite Light Sources", cs.draft.general.campsite_allow_light_sources, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_minimalist = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cmi", "Minimalist Campsites", cs.draft.general.campsite_minimalist, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.campsite_use_modded_chests = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cmc", "Use Modded Chests", cs.draft.general.campsite_use_modded_chests, marrow.rect(x, y, w, 17.0f32))
+    } else if cs.tab == 1u8 {
+        cs.draft.client.show_artifacts_on_players = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.show", "Show Artifacts on Players", cs.draft.client.show_artifacts_on_players, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.show_first_person_gloves = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.fp", "Show First-Person Gloves", cs.draft.client.show_first_person_gloves, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.show_tooltips = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.tt", "Show Tooltips", cs.draft.client.show_tooltips, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.use_modded_mimic_textures = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.mm", "Use Modded Mimic Textures", cs.draft.client.use_modded_mimic_textures, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.enable_cooldown_overlay = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.cd", "Enable Cooldown Overlay", cs.draft.client.enable_cooldown_overlay, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.cooldown_overlay_offset = slider_i32(th, "art.cfg.c.cdo", "Cooldown Offset (px)", cs.draft.client.cooldown_overlay_offset, -120i32, 120i32, 2i32, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.client.helium_flamingo_overlay_offset = slider_i32(th, "art.cfg.c.hfo", "Flamingo Offset (px)", cs.draft.client.helium_flamingo_overlay_offset, -80i32, 80i32, 2i32, marrow.rect(x, y, w, 17.0f32))
+    } else if cs.selected_item == 0u8 {
+        for i in 1u64..ITEM_COUNT {
+            let idx: u8 = i.to_u8()
+            if y + row_h >= clip_r.y && y <= clip_r.y + clip_r.h {
+                let nm: str = item_display_name(idx)
+                let loot_tag: str = if config_can_generate(cs.draft, idx) { "ON" } else { "OFF" }
+                if kit_vanilla.mc_list_row_sdk(th, "art.cfg.row.$i", "     $nm", false, marrow.rect(x, y, w - 42.0f32, 18.0f32)) {
+                    play_click(ht)
+                    cs.selected_item = idx
+                    marrow.Ui.set_scroll_offset("art.cfg.scroll", 0.0f32)
+                }
+                let iv: marrow.ItemView = marrow.item_view_empty()
+                iv.id = item_full_id(idx)
+                iv.count = 1u32
+                iv.key = ht.items[i]
+                marrow.Ui.item("art.cfg.ico.$i", iv, marrow.rect(x + 2.0f32, y + 1.0f32, 16.0f32, 16.0f32))
+                if kit_vanilla.mc_button_sdk(th, "art.cfg.lt.$i", loot_tag, true, marrow.rect(x + w - 38.0f32, y + 1.0f32, 36.0f32, 16.0f32)) {
+                    play_click(ht)
+                    config_set_generate(mut cs.draft, idx, !config_can_generate(cs.draft, idx))
+                }
+            }
+            y += row_h
+        }
+    } else {
+        draw_item_detail(th, ht, mut cs, x, w, y, row_h)
+    }
+    marrow.Ui.pop_clip()
+
+    // Footer buttons: Reset | Cancel | Save
+    let by: f32 = py + ph - 24.0f32
+    let bw: f32 = std.f32.floor((pw - 16.0f32 - 8.0f32) / 3.0f32)
+    if kit_vanilla.mc_button_sdk(th, "art.cfg.reset", "Reset", true, marrow.rect(px + 8.0f32, by, bw, 18.0f32)) {
+        play_click(ht)
+        cs.draft = config_default()
+    }
+    if kit_vanilla.mc_button_sdk(th, "art.cfg.cancel", "Cancel", true, marrow.rect(px + 8.0f32 + bw + 4.0f32, by, bw, 18.0f32)) {
+        play_click(ht)
+        cs.want_cancel = true
+    }
+    if kit_vanilla.mc_button_sdk(th, "art.cfg.save", "Save", true, marrow.rect(px + 8.0f32 + (bw + 4.0f32) * 2.0f32, by, bw, 18.0f32)) {
+        play_click(ht)
+        cs.want_save = true
+    }
+}

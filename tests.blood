@@ -1,0 +1,269 @@
+namespace artifacts
+
+// Unit, property, codec, anti-exploit, and `@budget(max_heap_allocs: 0)` tests.
+
+@budget(max_heap_allocs: 0)
+priv fn hot_path_probe(ht: HashTable, cfg: Config, mut rng: Rng) -> u64 {
+    let acc: u64 = 0u64
+    for i in 0u64..ITEM_COUNT {
+        let idx: u8 = catalog_find(ht, ht.items[i])
+        if idx == i.to_u8() { acc += 1u64 }
+        if !is_item_cosmetic(cfg, idx) { acc += 1u64 }
+    }
+    let _p: f64 = adjusted_loot_chance(0.25f64, 2.0f64)
+    let _m: u8 = roll_master_artifact(cfg, mut rng)
+    let (_vx, _vy, _vz) = compute_double_jump_vel(0.1f64, 0.2f64, 45.0f32, true, 1i32, 0.25f64, 0.25f64)
+    let _h: f32 = compute_vampiric_heal(10.0f32, 8.0f32, 0.2f64, 6i32)
+    let (_mx, _my, _mz) = compute_magnet_vel(
+        marrow.Vec3d { x: 0.0f64, y: 1.0f64, z: 0.0f64 },
+        marrow.Vec3d { x: 3.0f64, y: 1.0f64, z: 4.0f64 },
+    )
+    let _b: i32 = flamingo_bubble_index(80i32, 160i32, -2i32)
+    let _d: bool = mimic_should_deflect_hit(0i32, marrow.COMBAT_FLAG_PROJECTILE)
+    acc
+}
+
+test "catalog_49_unique_items_and_zero_alloc_hot_paths" {
+    let ht: HashTable = hash_table_new()
+    let cfg: Config = config_default()
+    let rng: Rng = rng_new(42u64)
+    assert ITEM_COUNT == 49u64
+    assert WEARABLE_COUNT == 45u64
+    // All 49 hashes are non-zero and pairwise distinct.
+    for i in 0u64..ITEM_COUNT {
+        assert ht.items[i] != 0u64
+        assert !item_path(i.to_u8()).is_empty()
+        assert !item_display_name(i.to_u8()).is_empty()
+        assert catalog_find(ht, ht.items[i]) == i.to_u8()
+        for j in (i + 1u64)..ITEM_COUNT {
+            assert ht.items[i] != ht.items[j]
+        }
+    }
+    assert catalog_find(ht, 0u64) == ITEM_NONE
+    assert catalog_find(ht, prim.id_hash_full("minecraft:diamond")) == ITEM_NONE
+    assert !item_is_wearable(IT_MIMIC_SPAWN_EGG)
+    assert !item_is_wearable(IT_UMBRELLA)
+    assert !item_is_wearable(IT_EVERLASTING_BEEF)
+    assert !item_is_wearable(IT_ETERNAL_STEAK)
+    let wcnt: u64 = 0u64
+    for i in 0u64..ITEM_COUNT {
+        if item_is_wearable(i.to_u8()) { wcnt += 1u64 }
+    }
+    assert wcnt == 45u64
+    // Zero-allocation hot path check.
+    assert hot_path_probe(ht, cfg, mut rng) == 98u64
+}
+
+test "mcnt_register_content_builds_cleanly" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    let raw: Vec<u8> = b.finish()
+    assert raw.len() > 256u64
+}
+
+test "loot_rarity_math_and_35_rules_and_generate_as_loot" {
+    assert std.f64.abs(adjusted_loot_chance(0.25f64, 1.0f64) - 0.25f64) < 1.0e-9f64
+    assert std.f64.abs(adjusted_loot_chance(0.5f64, 2.0f64) - (1.0f64 / 3.0f64)) < 1.0e-9f64
+    assert std.f64.abs(adjusted_loot_chance(1.0f64, 50.0f64) - 1.0f64) < 1.0e-9f64
+    assert adjusted_loot_chance(1.0f64, 10000.0f64) == 0.0f64
+    assert adjusted_loot_chance(0.0f64, 1.0f64) == 0.0f64
+    assert adjusted_loot_chance(0.2f64, 0.0f64) == 1.0f64
+
+    let reg: LootRegistry = loot_registry_new()
+    assert reg.rules.len() == 35u64
+    let arch_n: u64 = 0u64
+    let chest_n: u64 = 0u64
+    for i in 0u64..reg.rules.len() {
+        if reg.rules[i].is_archaeology { arch_n += 1u64 } else { chest_n += 1u64 }
+        assert !reg.rules[i].entries.is_empty()
+    }
+    assert arch_n == 5u64
+    assert chest_n == 30u64
+
+    // Disabling all items returns ITEM_NONE.
+    let cfg: Config = config_default()
+    let rng: Rng = rng_new(12345u64)
+    cfg.items.generate_as_loot = 0u64
+    assert roll_master_artifact(cfg, mut rng) == ITEM_NONE
+
+    // Enabling only bunny_hoppers always rolls bunny_hoppers.
+    config_set_generate(mut cfg, IT_BUNNY_HOPPERS, true)
+    for _k in 0u64..50u64 {
+        assert roll_master_artifact(cfg, mut rng) == IT_BUNNY_HOPPERS
+    }
+
+    // Enabling only novelty_drinking_hat rolls novelty_drinking_hat.
+    cfg.items.generate_as_loot = 0u64
+    config_set_generate(mut cfg, IT_NOVELTY_DRINKING_HAT, true)
+    for _k in 0u64..20u64 {
+        assert roll_master_artifact(cfg, mut rng) == IT_NOVELTY_DRINKING_HAT
+    }
+
+    // Master pool never drops mimic_spawn_egg or eternal_steak directly.
+    let def_cfg: Config = config_default()
+    for _k in 0u64..500u64 {
+        let got: u8 = roll_master_artifact(def_cfg, mut rng)
+        assert got != ITEM_NONE && got != IT_MIMIC_SPAWN_EGG && got != IT_ETERNAL_STEAK
+    }
+
+    // All 11 mob equipment tables produce valid items.
+    let mobs: [str; 11] = [
+        "minecraft:bogged", "minecraft:drowned", "minecraft:husk", "minecraft:parched",
+        "minecraft:piglin_brute", "minecraft:piglin", "minecraft:skeleton", "minecraft:stray",
+        "minecraft:wither_skeleton", "minecraft:zombie", "minecraft:zombified_piglin",
+    ]
+    for i in 0u64..11u64 {
+        let got: u8 = roll_mob_equipment(def_cfg, prim.id_hash_full(mobs[i]), mut rng)
+        assert item_is_wearable(got)
+    }
+    assert roll_mob_equipment(def_cfg, prim.id_hash_full("minecraft:cow"), mut rng) == ITEM_NONE
+}
+
+test "accessories_ipc_codec_byte_exact_and_rejects_corrupt" {
+    let req_ge: [u8; 18] = acc_encode_get_equipped(0x1122u64, 0x3344u64, true)
+    assert req_ge[0u64] == 1u8
+    assert wire.get_u64_le(req_ge, 1u64) == 0x1122u64
+    assert wire.get_u64_le(req_ge, 9u64) == 0x3344u64
+    assert req_ge[17u64] == 1u8
+
+    let spec: [u8; 33] = acc_encode_register_spec(0xABCDu64, 0x5678u64, true, true)
+    assert spec[0u64] == 1u8
+    assert wire.get_u64_le(spec, 1u64) == 0xABCDu64
+    assert spec[9u64] == 0u8
+    assert wire.get_u16_le(spec, 10u64) == 1u16
+    assert spec[12u64] == (1u8 | 2u8 | 4u8 | 8u8 | 16u8)
+    assert wire.get_u64_le(spec, 13u64) == 0x5678u64
+
+    // Build a 1-entry ACC_OP_GET_EQUIPPED response and decode it.
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte(1u8); b.push_byte(0u8); b.push_byte(3u8); b.push_u16_le(1u16)
+    b.push_u64_le(0x99u64); b.push_u32_le(1u32); b.push_byte(2u8) // primary, visible
+    b.push_byte(1u8) // non-empty stack
+    b.push_u64_le(0xDEADu64); b.push_u32_le(7u32); b.push_u32_le(1u32)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u16_le(1u16); b.push_u16_le(0u16); b.push_byte(0u8)
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let out: Vec<AccEntry> = []
+    assert acc_decode_entries(raw.view_of(), mut out)
+    assert out.len() == 1u64
+    assert out[0u64].slot_hash == 0x99u64
+    assert out[0u64].index == 1u32
+    assert !out[0u64].cosmetic && out[0u64].visible
+    assert out[0u64].item_hash == 0xDEADu64 && out[0u64].meta_id == 7u32
+
+    // Truncated and trailing-byte responses fail closed.
+    assert !acc_decode_entries(raw[0u64..(raw.len() - 1u64)], mut out)
+    raw.push(0u8)
+    assert !acc_decode_entries(raw.view_of(), mut out)
+}
+
+test "protocol_and_save_codec_reject_spoofed_and_corrupt_blobs" {
+    // C2S round-trips & rejections
+    assert decode_c2s(encode_c2s_double_jump()) == .Some(.DoubleJump)
+    assert decode_c2s([1u8, C2S_DOUBLE_JUMP, 0u8]).is_none()
+    assert decode_c2s([2u8, C2S_DOUBLE_JUMP]).is_none()
+    assert decode_c2s(encode_c2s_toggle(4u8)) == .Some(.ToggleKey { toggle_id: 4u8 })
+    assert decode_c2s([1u8, C2S_TOGGLE_KEY, 5u8]).is_none()
+    assert decode_c2s(encode_c2s_swim_flying(true)) == .Some(.SwimFlying { flying: true })
+    assert decode_c2s([1u8, C2S_SWIM_FLYING, 2u8]).is_none()
+    // SetLootMask with bit 0 (spawn egg) or bit 60 set must be rejected.
+    let bad_mask: [u8; 10] = [1u8, C2S_SET_LOOT_MASK, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert decode_c2s(bad_mask).is_none()
+
+    // S2C PlayerState round-trip
+    let cds: [SyncCooldown; 1] = [SyncCooldown { item_idx: IT_OBSIDIAN_SKULL, rem_ticks: 600u32, total_ticks: 1200u32 }]
+    let s2c: Vec<u8> = encode_s2c_player_state(0x05u8, true, 750u16, item_bit(IT_OBSIDIAN_SKULL), cds)
+    let .Some(.PlayerState { disabled_toggles, swim_flying, swim_charge_permille, equipped_mask, cooldowns }) = decode_s2c(s2c.view_of()) else {
+        assert false
+        return
+    }
+    assert disabled_toggles == 0x05u8 && swim_flying && swim_charge_permille == 750u16
+    assert equipped_mask == item_bit(IT_OBSIDIAN_SKULL)
+    assert cooldowns.len() == 1u64 && cooldowns[0u64].rem_ticks == 600u32
+
+    // Save codec round-trip + bit-flip corruption rejection
+    let ps: [SavedPlayer; 1] = [SavedPlayer { uuid_hi: 10u64, uuid_lo: 20u64, disabled_toggles: 0x13u8, swim_charge_permille: 420u16 }]
+    let ms: [SavedMimic; 1] = [SavedMimic { uuid_hi: 30u64, uuid_lo: 40u64, dormant: true, facing: 2u8 }]
+    let blob: Vec<u8> = encode_saved_world(ps, ms)
+    let .Some(sw) = decode_saved_world(blob.view_of()) else { assert false; return }
+    assert sw.players.len() == 1u64 && sw.players[0u64] == ps[0u64]
+    assert sw.mimics.len() == 1u64 && sw.mimics[0u64] == ms[0u64]
+
+    let corrupt: Vec<u8> = blob.clone()
+    corrupt[12u64] = corrupt[12u64] ^ 1u8
+    assert decode_saved_world(corrupt.view_of()).is_none()
+    assert decode_saved_world(blob[0u64..10u64]).is_none()
+    assert decode_saved_world([]).is_none()
+}
+
+test "ability_math_swim_data_mimic_and_wearable_attachments" {
+    // Double jump velocity
+    let (vx, vy, vz) = compute_double_jump_vel(0.0f64, 0.0f64, 0.0f32, true, 0i32, 0.25f64, 0.25f64)
+    assert std.f32.abs(vx) < 1.0e-5f32
+    assert std.f32.abs(vy - 0.75f32) < 1.0e-4f32 // (0.5 + 0.1) * 1.25
+    assert std.f32.abs(vz - 0.25f32) < 1.0e-4f32
+
+    // Vampiric heal clamps to target HP and max_heal
+    assert std.f32.abs(compute_vampiric_heal(100.0f32, 10.0f32, 0.2f64, 6i32) - 2.0f32) < 1.0e-4f32
+    assert std.f32.abs(compute_vampiric_heal(100.0f32, 100.0f32, 0.2f64, 6i32) - 6.0f32) < 1.0e-4f32
+
+    // Magnetism normalizes > 1 block and preserves <= 1 block
+    let (mx, my, mz) = compute_magnet_vel(marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, marrow.Vec3d { x: 3.0f64, y: 0.0f64, z: 4.0f64 })
+    assert std.f32.abs(mx + 0.6f32) < 1.0e-4f32 && std.f32.abs(my) < 1.0e-4f32 && std.f32.abs(mz + 0.8f32) < 1.0e-4f32
+
+    // Helium Flamingo SwimData depletes in 160 ticks and pops mid-air, then recharges.
+    let cfg: Config = config_default()
+    let ps: PlayerState = player_state_new(1u32, 1u64, 2u64)
+    ps.swim_flying = true
+    let popped: bool = false
+    for _t in 0u64..165u64 {
+        if step_swim_data(mut ps, cfg, false, false, false, false, false, 0.0f32, true) {
+            popped = true
+        }
+    }
+    assert popped && !ps.swim_flying && ps.swim_charge < 0.05f64
+    for _t in 0u64..320u64 {
+        let _ = step_swim_data(mut ps, cfg, true, false, false, false, false, 0.0f32, true)
+    }
+    assert ps.swim_charge == 1.0f64
+
+    // Mimic projectile deflection
+    assert mimic_should_deflect_hit(0i32, marrow.COMBAT_FLAG_PROJECTILE)
+    assert !mimic_should_deflect_hit(1i32, marrow.COMBAT_FLAG_PROJECTILE)
+    assert !mimic_should_deflect_hit(0i32, marrow.COMBAT_FLAG_PROJECTILE | marrow.COMBAT_FLAG_BYPASSES_ARMOR)
+    assert !mimic_should_deflect_hit(0i32, marrow.COMBAT_FLAG_DIRECT)
+
+    // UUID SNBT formatting
+    assert uuid_to_snbt_int_array(0x0000_0001_FFFF_FFFFu64, 0x8000_0000_0000_0002u64) == "[I;1,-1,-2147483648,2]"
+    assert !ai.EntityId.is_null(live_entity_id(1u32))
+    assert ai.EntityId.is_null(live_entity_id(0u32))
+
+    // 3D wearable attachments: every single one of the 45 wearables emits >= 1 valid attachment,
+    // and cosmetic override shadows primary while `visible = false` hides it.
+    let ht: HashTable = hash_table_new()
+    let cache: WearableMetaCache = wearable_meta_cache_new()
+    cache.ready = true
+    for i in 0u64..PART_META_COUNT { cache.ids[i] = (i + 1u64).to_u32() }
+    let atts: Vec<marrow.EntityAttachment> = []
+    for i in FIRST_WEARABLE..ITEM_COUNT {
+        let e: AccEntry = acc_entry_empty()
+        e.slot_hash = 1u64
+        e.item_hash = ht.items[i]
+        e.count = 1u32
+        e.visible = true
+        build_wearable_attachments(ht, cache, cfg, [e], true, false, false, false, 10u64, mut atts)
+        assert !atts.is_empty()
+        assert atts.len() <= marrow.MAX_ENTITY_ATTACHMENTS
+    }
+    // Cosmetic shadowing
+    let p_e: AccEntry = acc_entry_empty()
+    p_e.slot_hash = 7u64; p_e.item_hash = ht.items[IT_COWBOY_HAT.to_u64()]; p_e.count = 1u32
+    let c_e: AccEntry = acc_entry_empty()
+    c_e.slot_hash = 7u64; c_e.cosmetic = true; c_e.item_hash = ht.items[IT_VILLAGER_HAT.to_u64()]; c_e.count = 1u32
+    build_wearable_attachments(ht, cache, cfg, [p_e, c_e], true, false, false, false, 0u64, mut atts)
+    assert atts.len() == 1u64 && atts[0u64].item_hash == ht.items[IT_VILLAGER_HAT.to_u64()]
+
+    // MCP1 custom_model_data patch is valid canonical MCP1
+    let mcp1: Vec<u8> = encode_cmd_string_mcp1("w")
+    assert mcp1.len() > 20u64 && wire.get_u32_le(mcp1.view_of(), 0u64) == component.PATCH_MAGIC
+}

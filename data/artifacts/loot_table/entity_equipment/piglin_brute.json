@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:equipment",
+  "pools": [
+    {
+      "entries": [
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/onion_ring"
+        },
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/strider_shoes"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:entity_equipment/piglin_brute"
+}

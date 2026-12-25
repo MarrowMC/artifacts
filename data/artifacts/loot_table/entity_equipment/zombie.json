@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:equipment",
+  "pools": [
+    {
+      "entries": [
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/cowboy_hat"
+        },
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/bunny_hoppers"
+        },
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/scarf_of_invisibility"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:entity_equipment/zombie"
+}

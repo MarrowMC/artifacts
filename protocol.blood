@@ -1,0 +1,254 @@
+namespace artifacts
+
+// Bounded, versioned, little-endian network protocol on channel `artifacts:main`.
+
+/// Wire protocol version byte.
+pub const NET_VERSION: u8 = 1u8
+/// Maximum accepted packet size in bytes.
+pub const NET_MAX_BYTES: u64 = 1024u64
+
+/// Returns the dedicated client-to-server channel hash (`artifacts:c2s`).
+@budget(max_heap_allocs: 0)
+pub fn chan_c2s() -> u64 {
+    prim.id_hash_full("artifacts:c2s")
+}
+
+// C2S tags
+/// C2S: request a Cloud in a Bottle double jump (server validates equipped + airborne + 1 per arc).
+pub const C2S_DOUBLE_JUMP: u8 = 1u8
+/// C2S: toggle one of the 5 toggleable artifact abilities (`toggle_id: u8`).
+pub const C2S_TOGGLE_KEY: u8 = 2u8
+/// C2S: request Helium Flamingo swim-flying state change (`flying: u8`).
+pub const C2S_SWIM_FLYING: u8 = 3u8
+/// C2S: request server-side reload/apply of a single config scalar (op-gated, `perm_level >= 2`).
+pub const C2S_SET_LOOT_MASK: u8 = 4u8
+
+// S2C tags
+/// S2C: sync local player's toggle mask, swim state, and active artifact cooldowns.
+pub const S2C_PLAYER_STATE: u8 = 1u8
+/// S2C: trigger `Ui.display_item_activation` (Chorus Totem).
+pub const S2C_ITEM_ACTIVATION: u8 = 2u8
+/// S2C: open the native Artifacts config screen.
+pub const S2C_OPEN_CONFIG: u8 = 3u8
+/// S2C: play a localized client sound at the local player.
+pub const S2C_PLAY_SOUND: u8 = 4u8
+/// S2C: notify client of a tracked entity `(entity_id, uuid_hi, uuid_lo)` for 3D wearable sync.
+pub const S2C_TRACK_ENTITY: u8 = 5u8
+
+/// Maximum cooldown entries carried in one `S2C_PLAYER_STATE` packet.
+pub const MAX_SYNC_COOLDOWNS: u64 = 16u64
+
+/// One synced cooldown fraction for the HUD cooldown overlay.
+@derive(Copy, Eq)
+pub struct SyncCooldown {
+    /// Item index (`0..=48`).
+    pub item_idx: u8
+    /// Remaining ticks.
+    pub rem_ticks: u32
+    /// Total ticks when started (`>= 1`).
+    pub total_ticks: u32
+}
+
+/// Decoded client-to-server packet.
+@derive(Copy, Eq)
+pub enum C2sPacket {
+    /// Cloud in a Bottle double-jump request.
+    DoubleJump
+    /// Toggle ability `toggle_id` (`0..=4`).
+    ToggleKey { pub toggle_id: u8 }
+    /// Request Helium Flamingo swim-flying state.
+    SwimFlying { pub flying: bool }
+    /// Op-gated request to update `items.generate_as_loot`.
+    SetLootMask { pub mask: u64 }
+}
+
+/// Decoded server-to-client packet.
+pub enum S2cPacket {
+    /// Player toggle mask, equipped mask, swim-flying state, and cooldowns.
+    PlayerState {
+        pub disabled_toggles: u8
+        pub swim_flying: bool
+        pub swim_charge_permille: u16
+        pub equipped_mask: u64
+        pub cooldowns: Vec<SyncCooldown>
+    }
+    /// Display totem activation overlay for `(item_hash, meta_id)`.
+    ItemActivation { pub item_hash: u64, pub meta_id: u32 }
+    /// Open the local Artifacts config screen.
+    OpenConfig
+    /// Play a sound on the client.
+    PlaySound { pub sound_hash: u64, pub volume: f32, pub pitch: f32 }
+    /// Track (`started = true`) or untrack (`started = false`) a living entity for 3D wearables.
+    TrackEntity { pub started: bool, pub entity_id: u32, pub uuid_hi: u64, pub uuid_lo: u64 }
+}
+
+/// Encodes `C2S_DOUBLE_JUMP` (2 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_c2s_double_jump() -> [u8; 2] {
+    [NET_VERSION, C2S_DOUBLE_JUMP]
+}
+
+/// Encodes `C2S_TOGGLE_KEY` (3 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_c2s_toggle(toggle_id: u8) -> [u8; 3] {
+    [NET_VERSION, C2S_TOGGLE_KEY, toggle_id]
+}
+
+/// Encodes `C2S_SWIM_FLYING` (3 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_c2s_swim_flying(flying: bool) -> [u8; 3] {
+    [NET_VERSION, C2S_SWIM_FLYING, if flying { 1u8 } else { 0u8 }]
+}
+
+/// Strictly decodes a C2S packet; rejects wrong version, trailing bytes, or out-of-range fields.
+@budget(max_heap_allocs: 0)
+pub fn decode_c2s(raw: [u8]) -> Option<C2sPacket> {
+    if raw.len() < 2u64 || raw.len() > NET_MAX_BYTES { return .None }
+    if raw[0u64] != NET_VERSION { return .None }
+    let tag: u8 = raw[1u64]
+    if tag == C2S_DOUBLE_JUMP {
+        if raw.len() != 2u64 { return .None }
+        .Some(.DoubleJump)
+    } else if tag == C2S_TOGGLE_KEY {
+        if raw.len() != 3u64 || raw[2u64] >= TOGGLE_COUNT { return .None }
+        .Some(.ToggleKey { toggle_id: raw[2u64] })
+    } else if tag == C2S_SWIM_FLYING {
+        if raw.len() != 3u64 || raw[2u64] > 1u8 { return .None }
+        .Some(.SwimFlying { flying: raw[2u64] == 1u8 })
+    } else if tag == C2S_SET_LOOT_MASK {
+        if raw.len() != 10u64 { return .None }
+        let m: u64 = wire.get_u64_le(raw, 2u64)
+        if (m & (~ALL_ARTIFACTS_LOOT_MASK)) != 0u64 { return .None }
+        .Some(.SetLootMask { mask: m })
+    } else {
+        .None
+    }
+}
+
+/// Encodes `S2C_PLAYER_STATE`.
+pub fn encode_s2c_player_state(
+    disabled_toggles: u8,
+    swim_flying: bool,
+    swim_charge_permille: u16,
+    equipped_mask: u64,
+    cooldowns: [SyncCooldown],
+) -> Vec<u8> {
+    let n: u64 = if cooldowns.len() > MAX_SYNC_COOLDOWNS { MAX_SYNC_COOLDOWNS } else { cooldowns.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(15u64 + n * 9u64)
+    b.push_byte(NET_VERSION)
+    b.push_byte(S2C_PLAYER_STATE)
+    b.push_byte(disabled_toggles & TOGGLE_MASK)
+    b.push_byte(if swim_flying { 1u8 } else { 0u8 })
+    b.push_u16_le(if swim_charge_permille > 1000u16 { 1000u16 } else { swim_charge_permille })
+    b.push_u64_le(equipped_mask)
+    b.push_byte(n.to_u8())
+    for i in 0u64..n {
+        b.push_byte(cooldowns[i].item_idx)
+        b.push_u32_le(cooldowns[i].rem_ticks)
+        b.push_u32_le(cooldowns[i].total_ticks)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `S2C_ITEM_ACTIVATION` (14 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_item_activation(item_hash: u64, meta_id: u32) -> [u8; 14] {
+    let buf: [u8; 14] = [0u8; 14]
+    buf[0u64] = NET_VERSION
+    buf[1u64] = S2C_ITEM_ACTIVATION
+    wire.put_u64_le(mut buf, 2u64, item_hash)
+    wire.put_u32_le(mut buf, 10u64, meta_id)
+    buf
+}
+
+/// Encodes `S2C_OPEN_CONFIG` (2 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_open_config() -> [u8; 2] {
+    [NET_VERSION, S2C_OPEN_CONFIG]
+}
+
+/// Encodes `S2C_PLAY_SOUND` (18 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_play_sound(sound_hash: u64, volume: f32, pitch: f32) -> [u8; 18] {
+    let buf: [u8; 18] = [0u8; 18]
+    buf[0u64] = NET_VERSION
+    buf[1u64] = S2C_PLAY_SOUND
+    wire.put_u64_le(mut buf, 2u64, sound_hash)
+    wire.put_f32_le(mut buf, 10u64, volume)
+    wire.put_f32_le(mut buf, 14u64, pitch)
+    buf
+}
+
+/// Encodes `S2C_TRACK_ENTITY` (23 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_track_entity(started: bool, entity_id: u32, uuid_hi: u64, uuid_lo: u64) -> [u8; 23] {
+    let buf: [u8; 23] = [0u8; 23]
+    buf[0u64] = NET_VERSION
+    buf[1u64] = S2C_TRACK_ENTITY
+    buf[2u64] = if started { 1u8 } else { 0u8 }
+    wire.put_u32_le(mut buf, 3u64, entity_id)
+    wire.put_u64_le(mut buf, 7u64, uuid_hi)
+    wire.put_u64_le(mut buf, 15u64, uuid_lo)
+    buf
+}
+
+/// Strictly decodes an S2C packet.
+pub fn decode_s2c(raw: [u8]) -> Option<S2cPacket> {
+    if raw.len() < 2u64 || raw.len() > NET_MAX_BYTES { return .None }
+    if raw[0u64] != NET_VERSION { return .None }
+    let tag: u8 = raw[1u64]
+    if tag == S2C_PLAYER_STATE {
+        if raw.len() < 15u64 { return .None }
+        let dt: u8 = raw[2u64]
+        let sf: u8 = raw[3u64]
+        let sc: u16 = wire.get_u16_le(raw, 4u64)
+        let em: u64 = wire.get_u64_le(raw, 6u64)
+        let n: u64 = raw[14u64].to_u64()
+        if (dt & (~TOGGLE_MASK)) != 0u8 || sf > 1u8 || sc > 1000u16 || n > MAX_SYNC_COOLDOWNS {
+            return .None
+        }
+        if raw.len() != 15u64 + n * 9u64 { return .None }
+        let cds: Vec<SyncCooldown> = Vec.with_capacity<SyncCooldown>(n)
+        for i in 0u64..n {
+            let off: u64 = 15u64 + i * 9u64
+            let idx: u8 = raw[off]
+            let rem: u32 = wire.get_u32_le(raw, off + 1u64)
+            let tot: u32 = wire.get_u32_le(raw, off + 5u64)
+            if idx.to_u64() >= ITEM_COUNT || tot == 0u32 || rem > tot { return .None }
+            cds.push(SyncCooldown { item_idx: idx, rem_ticks: rem, total_ticks: tot })
+        }
+        .Some(.PlayerState {
+            disabled_toggles: dt
+            swim_flying: sf == 1u8
+            swim_charge_permille: sc
+            equipped_mask: em
+            cooldowns: move cds
+        })
+    } else if tag == S2C_ITEM_ACTIVATION {
+        if raw.len() != 14u64 { return .None }
+        let ih: u64 = wire.get_u64_le(raw, 2u64)
+        let mid: u32 = wire.get_u32_le(raw, 10u64)
+        if ih == 0u64 || mid == marrow.META_ID_INVALID { return .None }
+        .Some(.ItemActivation { item_hash: ih, meta_id: mid })
+    } else if tag == S2C_OPEN_CONFIG {
+        if raw.len() != 2u64 { return .None }
+        .Some(.OpenConfig)
+    } else if tag == S2C_PLAY_SOUND {
+        if raw.len() != 18u64 { return .None }
+        let sh: u64 = wire.get_u64_le(raw, 2u64)
+        let vol: f32 = wire.get_f32_le(raw, 10u64)
+        let pit: f32 = wire.get_f32_le(raw, 14u64)
+        if sh == 0u64 || !std.f32.is_finite(vol) || !std.f32.is_finite(pit) { return .None }
+        .Some(.PlaySound { sound_hash: sh, volume: vol, pitch: pit })
+    } else if tag == S2C_TRACK_ENTITY {
+        if raw.len() != 23u64 || raw[2u64] > 1u8 { return .None }
+        .Some(.TrackEntity {
+            started: raw[2u64] == 1u8
+            entity_id: wire.get_u32_le(raw, 3u64)
+            uuid_hi: wire.get_u64_le(raw, 7u64)
+            uuid_lo: wire.get_u64_le(raw, 15u64)
+        })
+    } else {
+        .None
+    }
+}

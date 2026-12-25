@@ -1,0 +1,28 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "cases": [
+      {
+        "when": "w",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/flame_pendant"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:condition",
+      "on_false": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/flame_pendant"
+      },
+      "on_true": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/flame_pendant_broken"
+      },
+      "property": "minecraft:broken"
+    }
+  }
+}

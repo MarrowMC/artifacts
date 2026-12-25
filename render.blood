@@ -1,0 +1,278 @@
+namespace artifacts
+
+// Client-side 3D wearable renderer for all 45 Artifacts wearables using
+// `marrow.Gpu.entity_attachments_set` and cached `minecraft:custom_model_data`
+// `MCP1` patches interned via `marrow.Ui.component_intern_client`.
+//
+// Each 3D wearable model under `assets/artifacts/models/item/wearable/` is
+// authored in `rz = 180` `ModelPart`-aligned space (`[8, 8, 8]` = bone pivot).
+
+// Cached `custom_model_data.strings[0]` part selector indices.
+priv const PM_W: u64 = 0u64      // "w"     (head/body/flamingo/scarf collar)
+priv const PM_OV: u64 = 1u64     // "ov"    (night_vision_goggles overlay)
+priv const PM_CLOAK: u64 = 2u64  // "cloak" (scarf trailing tail)
+priv const PM_BELT: u64 = 3u64   // "belt"  (belt strap)
+priv const PM_CHARM: u64 = 4u64  // "charm" (belt charm)
+priv const PM_CLOUD: u64 = 5u64  // "cloud" (cloud_in_a_bottle spinning cloud)
+priv const PM_WL: u64 = 6u64     // "wl"    (wide left arm / left leg)
+priv const PM_WR: u64 = 7u64     // "wr"    (wide right arm / right leg)
+priv const PM_SL: u64 = 8u64     // "sl"    (slim left arm)
+priv const PM_SR: u64 = 9u64     // "sr"    (slim right arm)
+priv const PM_OWL: u64 = 10u64   // "owl"   (glowing wide left arm)
+priv const PM_OWR: u64 = 11u64   // "owr"   (glowing wide right arm)
+priv const PM_OSL: u64 = 12u64   // "osl"   (glowing slim left arm)
+priv const PM_OSR: u64 = 13u64   // "osr"   (glowing slim right arm)
+priv const PM_LL: u64 = 14u64    // "ll"    (large left boot when wearing armor boots)
+priv const PM_LR: u64 = 15u64    // "lr"    (large right boot when wearing armor boots)
+priv const PM_OV0: u64 = 16u64   // "ov0"   (warp_drive flash 0)
+priv const PM_OV1: u64 = 17u64   // "ov1"
+priv const PM_OV2: u64 = 18u64   // "ov2"
+priv const PM_OV3: u64 = 19u64   // "ov3"
+/// Total number of shared `custom_model_data` part tags.
+pub const PART_META_COUNT: u64 = 20u64
+
+/// Client-side cache of interned `meta_id`s for the 20 wearable part selectors.
+@derive(Copy, Eq)
+pub struct WearableMetaCache {
+    /// `true` once all 20 tags were attempted.
+    pub ready: bool
+    /// Interned `meta_id` per `PM_*` slot (`0` if unavailable).
+    pub ids: [u32; 20]
+}
+
+/// Returns an uninitialized `WearableMetaCache`.
+@budget(max_heap_allocs: 0)
+pub fn wearable_meta_cache_new() -> WearableMetaCache {
+    WearableMetaCache { ready: false, ids: [0u32; 20] }
+}
+
+/// Returns the `custom_model_data.strings[0]` tag for index `i`.
+pub fn part_meta_tag(i: u64) -> str {
+    match i {
+        0u64 => "w",
+        1u64 => "ov",
+        2u64 => "cloak",
+        3u64 => "belt",
+        4u64 => "charm",
+        5u64 => "cloud",
+        6u64 => "wl",
+        7u64 => "wr",
+        8u64 => "sl",
+        9u64 => "sr",
+        10u64 => "owl",
+        11u64 => "owr",
+        12u64 => "osl",
+        13u64 => "osr",
+        14u64 => "ll",
+        15u64 => "lr",
+        16u64 => "ov0",
+        17u64 => "ov1",
+        18u64 => "ov2",
+        _ => "ov3",
+    }
+}
+
+/// Encodes a canonical `MCP1` patch setting `minecraft:custom_model_data = {strings: [tag]}`.
+pub fn encode_cmd_string_mcp1(tag: str) -> Vec<u8> {
+    // Unnamed root TAG_Compound (0x0A, u16_be name_len=0):
+    //   TAG_List (0x09), name "strings" (len 7), elem TAG_String (0x08), count i32_be=1,
+    //   u16_be tag.len(), tag bytes
+    // TAG_End (0x00)
+    let nbt: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64 + tag.len())
+    nbt.push_byte(0x0Au8)
+    nbt.push_u16_be(0u16)
+    nbt.push_byte(0x09u8)
+    nbt.push_u16_be(7u16)
+    nbt.push_str("strings")
+    nbt.push_byte(0x08u8)
+    nbt.push_u32_be(1u32)
+    nbt.push_u16_be(tag.len().to_u16())
+    nbt.push_str(tag)
+    nbt.push_byte(0x00u8)
+
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    p.set_key(component.KEY_CUSTOM_MODEL_DATA, nbt.view_of())
+    component.encode_patch(p)
+}
+
+/// Lazily interns all 20 `custom_model_data` part tags on the client.
+pub fn ensure_wearable_metas(mut cache: WearableMetaCache) -> bool needs { marrow.Ui } {
+    if cache.ready { return cache.ids[PM_W] != 0u32 }
+    let ok: u64 = 0u64
+    for i in 0u64..PART_META_COUNT {
+        let mcp1: Vec<u8> = encode_cmd_string_mcp1(part_meta_tag(i))
+        let mid: u32 = marrow.Ui.component_intern_client(mcp1.view_of())
+        if mid != 0u32 && mid != marrow.META_ID_INVALID {
+            cache.ids[i] = mid
+            ok += 1u64
+        }
+    }
+    if ok == PART_META_COUNT {
+        cache.ready = true
+        return true
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mk_att(
+    bone: u8,
+    item_hash: u64,
+    meta_id: u32,
+    flags: u8,
+    tx: f32,
+    ty: f32,
+    tz: f32,
+    rx: f32,
+    ry: f32,
+) -> marrow.EntityAttachment {
+    marrow.EntityAttachment {
+        bone
+        kind: marrow.ATTACH_KIND_ITEM
+        display_ctx: marrow.DISPLAY_CTX_NONE
+        flags: flags & marrow.ATTACH_FLAG_MASK
+        item_hash
+        meta_id
+        tx, ty, tz
+        rx, ry, rz: 180.0f32
+        sx: 1.0f32, sy: 1.0f32, sz: 1.0f32
+        tint_rgba: 0xFFFF_FFFFu32
+    }
+}
+
+priv fn push_att(mut out: Vec<marrow.EntityAttachment>, a: marrow.EntityAttachment) {
+    if a.meta_id != 0u32 && out.len() < marrow.MAX_ENTITY_ATTACHMENTS {
+        out.push(a)
+    }
+}
+
+/// Returns upstream `CharmPose(xOffset, zOffset, yRotRad)` for a belt artifact.
+@budget(max_heap_allocs: 0)
+priv fn belt_charm_pose(idx: u8) -> (f32, f32, f32) {
+    if idx == IT_OBSIDIAN_SKULL { (4.5f32, -4.0f32, -0.5f32) }
+    else if idx == IT_ANTIDOTE_VESSEL { (4.0f32, -3.0f32, -0.5f32) }
+    else if idx == IT_UNIVERSAL_ATTRACTOR { (2.5f32, -3.0f32, 0.0f32) }
+    else if idx == IT_CLOUD_IN_A_BOTTLE { (3.0f32, -3.0f32, -0.5f32) }
+    else if idx == IT_CRYSTAL_HEART { (2.5f32, -3.01f32, 0.0f32) }
+    else if idx == IT_CHORUS_TOTEM { (4.0f32, -3.0f32, -0.5f32) }
+    else { (3.5f32, -3.0f32, -0.3f32) } // warp_drive
+}
+
+/// Builds the retained `EntityAttachment` list for an entity's equipped (primary + cosmetic) entries.
+pub fn build_wearable_attachments(
+    ht: HashTable,
+    cache: WearableMetaCache,
+    cfg: Config,
+    entries: [AccEntry],
+    is_player: bool,
+    is_invisible: bool,
+    has_armor_boots: bool,
+    left_handed: bool,
+    age_ticks: u64,
+    mut out: Vec<marrow.EntityAttachment>,
+) {
+    out.clear()
+    if is_player && !cfg.client.show_artifacts_on_players { return }
+    if cache.ids[PM_W] == 0u32 { return }
+
+    let rad_to_deg: f32 = 57.2957795f32
+    let fp_flag: u8 = if cfg.client.show_first_person_gloves { marrow.ATTACH_FLAG_FIRST_PERSON_ARM } else { 0u8 }
+
+    // Resolve cosmetic override per `(slot_hash, index)`: if a cosmetic entry exists, skip the primary one.
+    for i in 0u64..entries.len() {
+        let e: AccEntry = entries[i]
+        if !e.visible || e.count == 0u32 { continue }
+        if !e.cosmetic {
+            let shadowed: bool = false
+            for j in 0u64..entries.len() {
+                if entries[j].cosmetic && entries[j].slot_hash == e.slot_hash && entries[j].index == e.index && entries[j].count > 0u32 {
+                    shadowed = true
+                    break
+                }
+            }
+            if shadowed { continue }
+        }
+        let idx: u8 = catalog_find(ht, e.item_hash)
+        if idx == ITEM_NONE || !item_is_wearable(idx) { continue }
+        if idx == IT_SCARF_OF_INVISIBILITY && is_invisible && cfg.items.scarf_hide_when_invisible {
+            continue
+        }
+        let ih: u64 = ht.items[idx.to_u64()]
+        let cat: u8 = item_slot_cat(idx)
+
+        if cat == SLOT_CAT_HAT {
+            push_att(mut out, mk_att(marrow.ATTACH_BONE_HEAD, ih, cache.ids[PM_W], 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+            if idx == IT_NIGHT_VISION_GOGGLES {
+                push_att(mut out, mk_att(marrow.ATTACH_BONE_HEAD, ih, cache.ids[PM_OV], marrow.ATTACH_FLAG_FULLBRIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+            }
+        } else if cat == SLOT_CAT_NECKLACE {
+            push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_W], 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+            if idx == IT_LUCKY_SCARF || idx == IT_SCARF_OF_INVISIBILITY {
+                let flap: f32 = 8.0f32 + (std.f64.sin(age_ticks.to_f64() * 0.12f64) * 3.0f64).to_f32()
+                push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_CLOAK], 0u8, 0.0f32, 0.0f32, 1.99f32 / 16.0f32, flap, 0.0f32))
+            }
+        } else if cat == SLOT_CAT_BELT {
+            if idx == IT_HELIUM_FLAMINGO {
+                push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_W], 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+            } else {
+                push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_BELT], 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                let (bx, bz, brot) = belt_charm_pose(idx)
+                let slot: u32 = e.index % 4u32
+                let even: bool = (slot % 2u32) == 0u32
+                let front: bool = slot < 2u32
+                let xo: f32 = if even { bx } else { -bx }
+                let zo: f32 = if front { bz } else { -bz }
+                let rot_rad: f32 = (if front { 0.0f32 } else { -3.1415927f32 })
+                    + (if even == front { brot } else { -brot })
+                let tx: f32 = xo / 16.0f32
+                let ty: f32 = 9.0f32 / 16.0f32
+                let tz: f32 = zo / 16.0f32
+                let ry: f32 = rot_rad * rad_to_deg
+                push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_CHARM], 0u8, tx, ty, tz, 0.0f32, ry))
+                if idx == IT_CLOUD_IN_A_BOTTLE {
+                    let cy: f32 = ty + (std.f64.cos(age_ticks.to_f64() / 30.0f64) * 0.5f64).to_f32() / 16.0f32
+                    let cry: f32 = ry + ((age_ticks.to_f64() / 50.0f64).to_f32() * rad_to_deg)
+                    push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_CLOUD], 0u8, tx, cy, tz, 0.0f32, cry))
+                } else if idx == IT_WARP_DRIVE {
+                    let h: u64 = splitmix64(age_ticks)
+                    if (h % 10u64) == 0u64 {
+                        let frame: u64 = (h >> 8u64) % 4u64
+                        push_att(mut out, mk_att(marrow.ATTACH_BONE_BODY, ih, cache.ids[PM_OV0 + frame], marrow.ATTACH_FLAG_FULLBRIGHT, tx, ty, tz, 0.0f32, ry))
+                    }
+                }
+            }
+        } else if cat == SLOT_CAT_HAND {
+            // Slot 0 = main arm, slot 1 = off arm (matching upstream GloveArtifactRenderer).
+            let is_left: bool = if (e.index % 2u32) == 0u32 { left_handed } else { !left_handed }
+            let bone: u8 = if is_left { marrow.ATTACH_BONE_LEFT_ARM } else { marrow.ATTACH_BONE_RIGHT_ARM }
+            let wm: u32 = cache.ids[if is_left { PM_WL } else { PM_WR }]
+            let sm: u32 = cache.ids[if is_left { PM_SL } else { PM_SR }]
+            let has_glow: bool = idx == IT_FIRE_GAUNTLET || idx == IT_PICKAXE_HEATER
+            if is_player {
+                // Note: `Mc264Wearables.onSubmitFirstPersonHand` currently skips SLIM_ONLY/WIDE_ONLY (GAP-ART-08),
+                // so attach FIRST_PERSON_ARM on the wide variant only until the 4-line host filter lands.
+                push_att(mut out, mk_att(bone, ih, wm, marrow.ATTACH_FLAG_WIDE_ONLY | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                push_att(mut out, mk_att(bone, ih, sm, marrow.ATTACH_FLAG_SLIM_ONLY, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                if has_glow {
+                    let owm: u32 = cache.ids[if is_left { PM_OWL } else { PM_OWR }]
+                    let osm: u32 = cache.ids[if is_left { PM_OSL } else { PM_OSR }]
+                    push_att(mut out, mk_att(bone, ih, owm, marrow.ATTACH_FLAG_WIDE_ONLY | marrow.ATTACH_FLAG_FULLBRIGHT | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                    push_att(mut out, mk_att(bone, ih, osm, marrow.ATTACH_FLAG_SLIM_ONLY | marrow.ATTACH_FLAG_FULLBRIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                }
+            } else {
+                push_att(mut out, mk_att(bone, ih, wm, 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                if has_glow {
+                    let owm: u32 = cache.ids[if is_left { PM_OWL } else { PM_OWR }]
+                    push_att(mut out, mk_att(bone, ih, owm, marrow.ATTACH_FLAG_FULLBRIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                }
+            }
+        } else if cat == SLOT_CAT_SHOES {
+            let has_large: bool = idx == IT_AQUA_DASHERS || idx == IT_RUNNING_SHOES || idx == IT_ROOTED_BOOTS || idx == IT_STRIDER_SHOES
+            let use_large: bool = has_large && has_armor_boots
+            let lm: u32 = cache.ids[if use_large { PM_LL } else { PM_WL }]
+            let rm: u32 = cache.ids[if use_large { PM_LR } else { PM_WR }]
+            push_att(mut out, mk_att(marrow.ATTACH_BONE_LEFT_LEG, ih, lm, 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+            push_att(mut out, mk_att(marrow.ATTACH_BONE_RIGHT_LEG, ih, rm, 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+        }
+    }
+}

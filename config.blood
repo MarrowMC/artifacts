@@ -1,0 +1,879 @@
+namespace artifacts
+
+// Complete upstream Artifacts 15.1.3 configuration model (`general`, `client`,
+// and `items` for all 48 artifacts), persisted via `marrow.Save.cfg_get`/`cfg_set`
+// and synced server-to-client as a compact bounded binary frame.
+
+/// Bitmask with `generateAsLoot = true` for all 48 artifact items (`1..=48`).
+pub const ALL_ARTIFACTS_LOOT_MASK: u64 = 0x0001_FFFF_FFFF_FFFEu64
+
+/// General, campsite, and durability configuration (`GeneralConfig`).
+@derive(Copy)
+pub struct GeneralConfig {
+    /// Chest loot rarity multiplier (`1.0` default; `> 9999` disables chest loot).
+    pub artifact_rarity: f64
+    /// Chance that a supported humanoid mob spawns wearing an artifact (`0.0015`).
+    pub entity_equipment_chance: f64
+    /// Chance that suspicious sand/gravel yields an artifact (`1/16 = 0.0625`).
+    pub archaeology_chance: f64
+    /// Campsite generation attempts per chunk (`40`; `0` disables).
+    pub campsite_count: i32
+    /// Minimum campsite Y coordinate (`-60`).
+    pub campsite_min_y: i32
+    /// Maximum campsite Y coordinate (`40`).
+    pub campsite_max_y: i32
+    /// Probability that a campsite chest is replaced by a dormant Mimic (`0.3`).
+    pub campsite_mimic_chance: f64
+    /// Whether campsites may pick modded wooden chests from `#artifacts:campsite_chests`.
+    pub campsite_use_modded_chests: bool
+    /// Whether campsites may place lit campfires, lanterns, and lit candles.
+    pub campsite_allow_light_sources: bool
+    /// Replace full campsites with a single chest or mimic.
+    pub campsite_minimalist: bool
+    /// Allow Mending/Unbreaking when optional durability is enabled.
+    pub allow_durability_enchantments: bool
+    /// Enable Accessories integration (always `true` by default on Marrow).
+    pub enable_accessories_compat: bool
+}
+
+/// Client-only rendering, tooltip, and HUD configuration (`ClientConfig`).
+@derive(Copy, Eq)
+pub struct ClientConfig {
+    /// Render worn 3D artifact models on players.
+    pub show_artifacts_on_players: bool
+    /// Render glove models on the first-person arm.
+    pub show_first_person_gloves: bool
+    /// Show ability and attribute tooltips on artifacts.
+    pub show_tooltips: bool
+    /// Allow modded mimic chest textures when available.
+    pub use_modded_mimic_textures: bool
+    /// Show equipped artifacts on cooldown beside the hotbar.
+    pub enable_cooldown_overlay: bool
+    /// Horizontal pixel offset of the cooldown overlay from the hotbar edge (negative = left).
+    pub cooldown_overlay_offset: i32
+    /// Vertical pixel offset of the Helium Flamingo charge bar.
+    pub helium_flamingo_overlay_offset: i32
+}
+
+/// Per-item gameplay stats for all 48 artifacts (`ItemConfigs`).
+@derive(Copy)
+pub struct ItemsConfig {
+    /// Bitmask of `item_bit(idx)` where `generateAsLoot` is `true`.
+    pub generate_as_loot: u64
+    /// Angler's Hat Luck of the Sea bonus (`1`).
+    pub anglers_luck: i32
+    /// Angler's Hat Lure bonus (`1`).
+    pub anglers_lure: i32
+    /// Antidote Vessel enabled (`true`).
+    pub antidote_enabled: bool
+    /// Antidote Vessel max remaining negative effect duration in seconds (`5`).
+    pub antidote_max_duration: i32
+    /// Aqua-Dashers enabled (`true`).
+    pub aqua_dashers_enabled: bool
+    /// Bunny Hoppers play rabbit hurt sound (`true`).
+    pub bunny_modify_hurt_sounds: bool
+    /// Bunny Hoppers fall damage multiplier modifier (`0.0`).
+    pub bunny_fall_damage_mult: f64
+    /// Bunny Hoppers jump strength base multiplier bonus (`0.40`).
+    pub bunny_jump_strength: f64
+    /// Bunny Hoppers safe fall distance bonus (`10.0`).
+    pub bunny_safe_fall: f64
+    /// Charm of Shrinking total scale modifier (`-0.50`).
+    pub shrinking_scale: f64
+    /// Charm of Sinking enabled (`true`).
+    pub sinking_enabled: bool
+    /// Charm of Sinking take fall damage underwater (`false`).
+    pub sinking_underwater_fall_damage: bool
+    /// Charm of Sinking oxygen bonus (`1.5`).
+    pub sinking_oxygen_bonus: f64
+    /// Chorus Totem enabled (`true`).
+    pub chorus_totem_enabled: bool
+    /// Chorus Totem extra health restored above 1 HP (`9`).
+    pub chorus_totem_health: i32
+    /// Cloud in a Bottle enabled (`true`).
+    pub cloud_enabled: bool
+    /// Cloud in a Bottle sprint jump vertical boost (`0.25`).
+    pub cloud_sprint_vy: f64
+    /// Cloud in a Bottle sprint jump horizontal boost (`0.25`).
+    pub cloud_sprint_vh: f64
+    /// Cloud in a Bottle safe fall distance bonus (`3.0`).
+    pub cloud_safe_fall: f64
+    /// Cloud in a Bottle fall damage multiplier applied on double jump (`0.0`).
+    pub cloud_fall_damage_mult: f64
+    /// Cowboy Hat mount speed base multiplier bonus (`0.40`).
+    pub cowboy_mount_speed: f64
+    /// Cross Necklace bonus invincibility ticks (`20.0`).
+    pub cross_invuln_ticks: f64
+    /// Cross Necklace cooldown in seconds (`2`).
+    pub cross_cooldown: i32
+    /// Crystal Heart max health bonus (`10.0`).
+    pub crystal_heart_health: f64
+    /// Digging Claws block break speed base multiplier bonus (`0.30`).
+    pub digging_speed: f64
+    /// Digging Claws base tool tier (`TIER_STONE = 2`).
+    pub digging_tier: u8
+    /// Plastic Drinking Hat drinking speed bonus (`1.50`).
+    pub plastic_drink_speed: f64
+    /// Plastic Drinking Hat eating speed bonus (`0.50`).
+    pub plastic_eat_speed: f64
+    /// Novelty Drinking Hat drinking speed bonus (`1.50`).
+    pub novelty_drink_speed: f64
+    /// Novelty Drinking Hat eating speed bonus (`0.50`).
+    pub novelty_eat_speed: f64
+    /// Everlasting Beef infinite consumable enabled (`true`).
+    pub beef_enabled: bool
+    /// Everlasting Beef cooldown in seconds (`15`).
+    pub beef_cooldown: i32
+    /// Everlasting Beef cow/mooshroom drop rate (`0.002`).
+    pub beef_drop_rate: f64
+    /// Eternal Steak infinite consumable enabled (`true`).
+    pub steak_enabled: bool
+    /// Eternal Steak cooldown in seconds (`15`).
+    pub steak_cooldown: i32
+    /// Feral Claws attack speed base multiplier bonus (`0.30`).
+    pub feral_attack_speed: f64
+    /// Fire Gauntlet burn duration in seconds (`8.0`).
+    pub fire_gauntlet_duration: f64
+    /// Flame Pendant strike chance (`0.40`).
+    pub flame_chance: f64
+    /// Flame Pendant fire duration in seconds (`10`).
+    pub flame_duration: i32
+    /// Flame Pendant grant wearer fire resistance (`true`).
+    pub flame_grant_fire_res: bool
+    /// Flame Pendant cooldown in seconds (`2`).
+    pub flame_cooldown: i32
+    /// Flippers swim speed bonus (`0.70`).
+    pub flippers_swim_speed: f64
+    /// Golden Hook entity XP bonus (`0.50`).
+    pub golden_hook_xp: f64
+    /// Helium Flamingo flight duration in seconds (`8`).
+    pub flamingo_flight_duration: i32
+    /// Helium Flamingo recharge duration in seconds (`15`).
+    pub flamingo_recharge_duration: i32
+    /// Helium Flamingo cooldown in seconds (`3`).
+    pub flamingo_cooldown: i32
+    /// Kitty Slippers play cat hurt sound (`true`).
+    pub kitty_modify_hurt_sounds: bool
+    /// Kitty Slippers repel creepers (`true`).
+    pub kitty_repel_creepers: bool
+    /// Kitty Slippers repel phantoms (`true`).
+    pub kitty_repel_phantoms: bool
+    /// Lucky Scarf Fortune bonus (`1`).
+    pub lucky_scarf_fortune: i32
+    /// Night Vision Goggles brightness strength (`0.15`).
+    pub nvg_strength: f64
+    /// Obsidian Skull fire resistance duration in seconds (`30`).
+    pub obsidian_duration: i32
+    /// Obsidian Skull cooldown in seconds (`60`).
+    pub obsidian_cooldown: i32
+    /// Onion Ring haste duration per food point in seconds (`6`).
+    pub onion_duration_per_food: i32
+    /// Onion Ring haste level (`2`, 1-based).
+    pub onion_haste_level: i32
+    /// Panic Necklace speed level (`1`, 1-based).
+    pub panic_speed_level: i32
+    /// Panic Necklace speed duration in seconds (`8`).
+    pub panic_speed_duration: i32
+    /// Panic Necklace cooldown in seconds (`2`).
+    pub panic_cooldown: i32
+    /// Pickaxe Heater auto-smelt enabled (`true`).
+    pub pickaxe_heater_enabled: bool
+    /// Pocket Piston attack knockback bonus (`0.75`).
+    pub pocket_piston_knockback: f64
+    /// Power Glove attack damage bonus (`4.0`).
+    pub power_glove_damage: f64
+    /// Rooted Boots hunger replenish enabled (`true`).
+    pub rooted_enabled: bool
+    /// Rooted Boots seconds per food point (`10`).
+    pub rooted_duration: i32
+    /// Rooted Boots grow plants after eating on grass (`true`).
+    pub rooted_grow_plants: bool
+    /// Running Shoes sprinting speed bonus (`0.40`).
+    pub running_speed: f64
+    /// Running Shoes sprinting step height bonus (`0.5`).
+    pub running_step_height: f64
+    /// Scarf of Invisibility enabled (`true`).
+    pub scarf_invis_enabled: bool
+    /// Scarf of Invisibility hide worn model while invisible (`false`).
+    pub scarf_hide_when_invisible: bool
+    /// Scarf of Invisibility hide all effect particles (`false`).
+    pub scarf_hide_effect_particles: bool
+    /// Shock Pendant strike chance (`0.25`).
+    pub shock_chance: f64
+    /// Shock Pendant cancel lightning damage (`true`).
+    pub shock_cancel_lightning: bool
+    /// Shock Pendant cooldown in seconds (`2`).
+    pub shock_cooldown: i32
+    /// Snorkel infinite water breathing (`false`).
+    pub snorkel_infinite: bool
+    /// Snorkel water breathing duration in seconds (`30`).
+    pub snorkel_duration: i32
+    /// Snowshoes walk on powder snow (`true`).
+    pub snowshoes_powder_snow: bool
+    /// Snowshoes movement speed bonus on snow (`0.30`).
+    pub snowshoes_speed: f64
+    /// Steadfast Spikes knockback resistance (`1.0`).
+    pub spikes_knockback_res: f64
+    /// Steadfast Spikes ice slipperiness reduction (`1.0`).
+    pub spikes_slip_res: f64
+    /// Strider Shoes enabled (`true`).
+    pub strider_enabled: bool
+    /// Strider Shoes cancel hot floor damage (`true`).
+    pub strider_cancel_hot_floor: bool
+    /// Superstitious Hat Looting bonus (`1`).
+    pub superstitious_looting: i32
+    /// Thorn Pendant strike chance (`0.50`).
+    pub thorn_chance: f64
+    /// Thorn Pendant minimum damage (`2`).
+    pub thorn_min_damage: i32
+    /// Thorn Pendant maximum damage (`6`).
+    pub thorn_max_damage: i32
+    /// Thorn Pendant cooldown in seconds (`2`).
+    pub thorn_cooldown: i32
+    /// Umbrella shield blocking enabled (`true`).
+    pub umbrella_is_shield: bool
+    /// Umbrella slow-fall glider enabled (`true`).
+    pub umbrella_is_glider: bool
+    /// Universal Attractor Magnetism level (`5`, 1-based).
+    pub attractor_level: i32
+    /// Vampiric Glove absorption ratio (`0.20`).
+    pub vampiric_ratio: f64
+    /// Vampiric Glove absorption chance (`1.0`).
+    pub vampiric_chance: f64
+    /// Vampiric Glove max healing per hit (`6`).
+    pub vampiric_max_heal: i32
+    /// Villager Hat reputation bonus (`75.0`).
+    pub villager_reputation: f64
+    /// Warp Drive enabled (`true`).
+    pub warp_enabled: bool
+    /// Warp Drive hunger cost per pearl (`2`).
+    pub warp_hunger_cost: i32
+    /// Warp Drive nullify ender pearl damage (`true`).
+    pub warp_nullify_damage: bool
+    /// Warp Drive cooldown in seconds (`0`).
+    pub warp_cooldown: i32
+    /// Whoopee Cushion fart chance (`0.12`).
+    pub whoopee_fart_chance: f64
+    /// Withered Bracelet wither chance (`0.30`).
+    pub withered_chance: f64
+    /// Withered Bracelet wither duration in seconds (`8`).
+    pub withered_duration: i32
+    /// Withered Bracelet wither level (`2`, 1-based).
+    pub withered_level: i32
+    /// Withered Bracelet cooldown in seconds (`2`).
+    pub withered_cooldown: i32
+}
+
+/// Combined Artifacts configuration.
+@derive(Copy)
+pub struct Config {
+    /// General, campsite, and durability settings.
+    pub general: GeneralConfig
+    /// Client-only display settings.
+    pub client: ClientConfig
+    /// Per-item settings for all 48 artifacts.
+    pub items: ItemsConfig
+}
+
+/// Returns the exact upstream Artifacts 15.1.3 default `Config`.
+@budget(max_heap_allocs: 0)
+pub fn config_default() -> Config {
+    Config {
+        general: GeneralConfig {
+            artifact_rarity: 1.0f64
+            entity_equipment_chance: 0.0015f64
+            archaeology_chance: 0.0625f64
+            campsite_count: 40i32
+            campsite_min_y: -60i32
+            campsite_max_y: 40i32
+            campsite_mimic_chance: 0.3f64
+            campsite_use_modded_chests: true
+            campsite_allow_light_sources: true
+            campsite_minimalist: false
+            allow_durability_enchantments: false
+            enable_accessories_compat: true
+        }
+        client: ClientConfig {
+            show_artifacts_on_players: true
+            show_first_person_gloves: true
+            show_tooltips: true
+            use_modded_mimic_textures: true
+            enable_cooldown_overlay: true
+            cooldown_overlay_offset: 10i32
+            helium_flamingo_overlay_offset: 0i32
+        }
+        items: ItemsConfig {
+            generate_as_loot: ALL_ARTIFACTS_LOOT_MASK
+            anglers_luck: 1i32
+            anglers_lure: 1i32
+            antidote_enabled: true
+            antidote_max_duration: 5i32
+            aqua_dashers_enabled: true
+            bunny_modify_hurt_sounds: true
+            bunny_fall_damage_mult: 0.0f64
+            bunny_jump_strength: 0.40f64
+            bunny_safe_fall: 10.0f64
+            shrinking_scale: -0.50f64
+            sinking_enabled: true
+            sinking_underwater_fall_damage: false
+            sinking_oxygen_bonus: 1.5f64
+            chorus_totem_enabled: true
+            chorus_totem_health: 9i32
+            cloud_enabled: true
+            cloud_sprint_vy: 0.25f64
+            cloud_sprint_vh: 0.25f64
+            cloud_safe_fall: 3.0f64
+            cloud_fall_damage_mult: 0.0f64
+            cowboy_mount_speed: 0.40f64
+            cross_invuln_ticks: 20.0f64
+            cross_cooldown: 2i32
+            crystal_heart_health: 10.0f64
+            digging_speed: 0.30f64
+            digging_tier: TIER_STONE
+            plastic_drink_speed: 1.50f64
+            plastic_eat_speed: 0.50f64
+            novelty_drink_speed: 1.50f64
+            novelty_eat_speed: 0.50f64
+            beef_enabled: true
+            beef_cooldown: 15i32
+            beef_drop_rate: 0.002f64
+            steak_enabled: true
+            steak_cooldown: 15i32
+            feral_attack_speed: 0.30f64
+            fire_gauntlet_duration: 8.0f64
+            flame_chance: 0.40f64
+            flame_duration: 10i32
+            flame_grant_fire_res: true
+            flame_cooldown: 2i32
+            flippers_swim_speed: 0.70f64
+            golden_hook_xp: 0.50f64
+            flamingo_flight_duration: 8i32
+            flamingo_recharge_duration: 15i32
+            flamingo_cooldown: 3i32
+            kitty_modify_hurt_sounds: true
+            kitty_repel_creepers: true
+            kitty_repel_phantoms: true
+            lucky_scarf_fortune: 1i32
+            nvg_strength: 0.15f64
+            obsidian_duration: 30i32
+            obsidian_cooldown: 60i32
+            onion_duration_per_food: 6i32
+            onion_haste_level: 2i32
+            panic_speed_level: 1i32
+            panic_speed_duration: 8i32
+            panic_cooldown: 2i32
+            pickaxe_heater_enabled: true
+            pocket_piston_knockback: 0.75f64
+            power_glove_damage: 4.0f64
+            rooted_enabled: true
+            rooted_duration: 10i32
+            rooted_grow_plants: true
+            running_speed: 0.40f64
+            running_step_height: 0.5f64
+            scarf_invis_enabled: true
+            scarf_hide_when_invisible: false
+            scarf_hide_effect_particles: false
+            shock_chance: 0.25f64
+            shock_cancel_lightning: true
+            shock_cooldown: 2i32
+            snorkel_infinite: false
+            snorkel_duration: 30i32
+            snowshoes_powder_snow: true
+            snowshoes_speed: 0.30f64
+            spikes_knockback_res: 1.0f64
+            spikes_slip_res: 1.0f64
+            strider_enabled: true
+            strider_cancel_hot_floor: true
+            superstitious_looting: 1i32
+            thorn_chance: 0.50f64
+            thorn_min_damage: 2i32
+            thorn_max_damage: 6i32
+            thorn_cooldown: 2i32
+            umbrella_is_shield: true
+            umbrella_is_glider: true
+            attractor_level: 5i32
+            vampiric_ratio: 0.20f64
+            vampiric_chance: 1.0f64
+            vampiric_max_heal: 6i32
+            villager_reputation: 75.0f64
+            warp_enabled: true
+            warp_hunger_cost: 2i32
+            warp_nullify_damage: true
+            warp_cooldown: 0i32
+            whoopee_fart_chance: 0.12f64
+            withered_chance: 0.30f64
+            withered_duration: 8i32
+            withered_level: 2i32
+            withered_cooldown: 2i32
+        }
+    }
+}
+
+/// Sanitizes and clamps every field of `c` into valid upstream ranges.
+@budget(max_heap_allocs: 0)
+pub fn config_sanitize(c: Config) -> Config {
+    let out: Config = c
+    out.general.artifact_rarity = clamp_f64(out.general.artifact_rarity, 0.0f64, 100000.0f64, 1.0f64)
+    out.general.entity_equipment_chance = clamp_f64(out.general.entity_equipment_chance, 0.0f64, 1.0f64, 0.0015f64)
+    out.general.archaeology_chance = clamp_f64(out.general.archaeology_chance, 0.0f64, 1.0f64, 0.0625f64)
+    out.general.campsite_count = clamp_i32(out.general.campsite_count, 0i32, 500i32)
+    out.general.campsite_min_y = clamp_i32(out.general.campsite_min_y, -64i32, 319i32)
+    out.general.campsite_max_y = clamp_i32(out.general.campsite_max_y, -64i32, 319i32)
+    if out.general.campsite_max_y < out.general.campsite_min_y {
+        out.general.campsite_max_y = out.general.campsite_min_y
+    }
+    out.general.campsite_mimic_chance = clamp_f64(out.general.campsite_mimic_chance, 0.0f64, 1.0f64, 0.3f64)
+    out.client.cooldown_overlay_offset = clamp_i32(out.client.cooldown_overlay_offset, -400i32, 400i32)
+    out.client.helium_flamingo_overlay_offset = clamp_i32(out.client.helium_flamingo_overlay_offset, -200i32, 200i32)
+
+    out.items.generate_as_loot = out.items.generate_as_loot & ALL_ARTIFACTS_LOOT_MASK
+    out.items.anglers_luck = clamp_i32(out.items.anglers_luck, 0i32, 10i32)
+    out.items.anglers_lure = clamp_i32(out.items.anglers_lure, 0i32, 10i32)
+    out.items.antidote_max_duration = clamp_i32(out.items.antidote_max_duration, 0i32, 3600i32)
+    out.items.bunny_fall_damage_mult = clamp_f64(out.items.bunny_fall_damage_mult, -1.0f64, 16.0f64, 0.0f64)
+    out.items.bunny_jump_strength = clamp_f64(out.items.bunny_jump_strength, -1.0f64, 16.0f64, 0.40f64)
+    out.items.bunny_safe_fall = clamp_f64(out.items.bunny_safe_fall, 0.0f64, 1024.0f64, 10.0f64)
+    out.items.shrinking_scale = clamp_f64(out.items.shrinking_scale, -0.9f64, 4.0f64, -0.50f64)
+    out.items.sinking_oxygen_bonus = clamp_f64(out.items.sinking_oxygen_bonus, 0.0f64, 64.0f64, 1.5f64)
+    out.items.chorus_totem_health = clamp_i32(out.items.chorus_totem_health, 0i32, 1024i32)
+    out.items.cloud_sprint_vy = clamp_f64(out.items.cloud_sprint_vy, 0.0f64, 4.0f64, 0.25f64)
+    out.items.cloud_sprint_vh = clamp_f64(out.items.cloud_sprint_vh, 0.0f64, 4.0f64, 0.25f64)
+    out.items.cloud_safe_fall = clamp_f64(out.items.cloud_safe_fall, 0.0f64, 1024.0f64, 3.0f64)
+    out.items.cloud_fall_damage_mult = clamp_f64(out.items.cloud_fall_damage_mult, 0.0f64, 1.0f64, 0.0f64)
+    out.items.cowboy_mount_speed = clamp_f64(out.items.cowboy_mount_speed, -1.0f64, 16.0f64, 0.40f64)
+    out.items.cross_invuln_ticks = clamp_f64(out.items.cross_invuln_ticks, 0.0f64, 1200.0f64, 20.0f64)
+    out.items.cross_cooldown = clamp_i32(out.items.cross_cooldown, 0i32, 3600i32)
+    out.items.crystal_heart_health = clamp_f64(out.items.crystal_heart_health, 0.0f64, 1024.0f64, 10.0f64)
+    out.items.digging_speed = clamp_f64(out.items.digging_speed, -1.0f64, 16.0f64, 0.30f64)
+    if out.items.digging_tier > TIER_NETHERITE { out.items.digging_tier = TIER_STONE }
+    out.items.plastic_drink_speed = clamp_f64(out.items.plastic_drink_speed, 0.0f64, 64.0f64, 1.50f64)
+    out.items.plastic_eat_speed = clamp_f64(out.items.plastic_eat_speed, 0.0f64, 64.0f64, 0.50f64)
+    out.items.novelty_drink_speed = clamp_f64(out.items.novelty_drink_speed, 0.0f64, 64.0f64, 1.50f64)
+    out.items.novelty_eat_speed = clamp_f64(out.items.novelty_eat_speed, 0.0f64, 64.0f64, 0.50f64)
+    out.items.beef_cooldown = clamp_i32(out.items.beef_cooldown, 0i32, 3600i32)
+    out.items.beef_drop_rate = clamp_f64(out.items.beef_drop_rate, 0.0f64, 1.0f64, 0.002f64)
+    out.items.steak_cooldown = clamp_i32(out.items.steak_cooldown, 0i32, 3600i32)
+    out.items.feral_attack_speed = clamp_f64(out.items.feral_attack_speed, -1.0f64, 16.0f64, 0.30f64)
+    out.items.fire_gauntlet_duration = clamp_f64(out.items.fire_gauntlet_duration, 0.0f64, 60.0f64, 8.0f64)
+    out.items.flame_chance = clamp_f64(out.items.flame_chance, 0.0f64, 1.0f64, 0.40f64)
+    out.items.flame_duration = clamp_i32(out.items.flame_duration, 0i32, 3600i32)
+    out.items.flame_cooldown = clamp_i32(out.items.flame_cooldown, 0i32, 3600i32)
+    out.items.flippers_swim_speed = clamp_f64(out.items.flippers_swim_speed, 0.0f64, 16.0f64, 0.70f64)
+    out.items.golden_hook_xp = clamp_f64(out.items.golden_hook_xp, 0.0f64, 64.0f64, 0.50f64)
+    out.items.flamingo_flight_duration = clamp_i32(out.items.flamingo_flight_duration, 0i32, 3600i32)
+    out.items.flamingo_recharge_duration = clamp_i32(out.items.flamingo_recharge_duration, 1i32, 3600i32)
+    out.items.flamingo_cooldown = clamp_i32(out.items.flamingo_cooldown, 0i32, 3600i32)
+    out.items.lucky_scarf_fortune = clamp_i32(out.items.lucky_scarf_fortune, 0i32, 10i32)
+    out.items.nvg_strength = clamp_f64(out.items.nvg_strength, 0.0f64, 1.0f64, 0.15f64)
+    out.items.obsidian_duration = clamp_i32(out.items.obsidian_duration, 0i32, 3600i32)
+    out.items.obsidian_cooldown = clamp_i32(out.items.obsidian_cooldown, 0i32, 3600i32)
+    out.items.onion_duration_per_food = clamp_i32(out.items.onion_duration_per_food, 0i32, 600i32)
+    out.items.onion_haste_level = clamp_i32(out.items.onion_haste_level, 0i32, 10i32)
+    out.items.panic_speed_level = clamp_i32(out.items.panic_speed_level, 0i32, 10i32)
+    out.items.panic_speed_duration = clamp_i32(out.items.panic_speed_duration, 0i32, 3600i32)
+    out.items.panic_cooldown = clamp_i32(out.items.panic_cooldown, 0i32, 3600i32)
+    out.items.pocket_piston_knockback = clamp_f64(out.items.pocket_piston_knockback, 0.0f64, 16.0f64, 0.75f64)
+    out.items.power_glove_damage = clamp_f64(out.items.power_glove_damage, 0.0f64, 1024.0f64, 4.0f64)
+    out.items.rooted_duration = clamp_i32(out.items.rooted_duration, 1i32, 3600i32)
+    out.items.running_speed = clamp_f64(out.items.running_speed, 0.0f64, 16.0f64, 0.40f64)
+    out.items.running_step_height = clamp_f64(out.items.running_step_height, 0.0f64, 10.0f64, 0.5f64)
+    out.items.shock_chance = clamp_f64(out.items.shock_chance, 0.0f64, 1.0f64, 0.25f64)
+    out.items.shock_cooldown = clamp_i32(out.items.shock_cooldown, 0i32, 3600i32)
+    out.items.snorkel_duration = clamp_i32(out.items.snorkel_duration, 0i32, 3600i32)
+    out.items.snowshoes_speed = clamp_f64(out.items.snowshoes_speed, 0.0f64, 16.0f64, 0.30f64)
+    out.items.spikes_knockback_res = clamp_f64(out.items.spikes_knockback_res, 0.0f64, 1.0f64, 1.0f64)
+    out.items.spikes_slip_res = clamp_f64(out.items.spikes_slip_res, 0.0f64, 1.0f64, 1.0f64)
+    out.items.superstitious_looting = clamp_i32(out.items.superstitious_looting, 0i32, 10i32)
+    out.items.thorn_chance = clamp_f64(out.items.thorn_chance, 0.0f64, 1.0f64, 0.50f64)
+    out.items.thorn_min_damage = clamp_i32(out.items.thorn_min_damage, 0i32, 1024i32)
+    out.items.thorn_max_damage = clamp_i32(out.items.thorn_max_damage, 0i32, 1024i32)
+    out.items.thorn_cooldown = clamp_i32(out.items.thorn_cooldown, 0i32, 3600i32)
+    out.items.attractor_level = clamp_i32(out.items.attractor_level, 0i32, 10i32)
+    out.items.vampiric_ratio = clamp_f64(out.items.vampiric_ratio, 0.0f64, 10.0f64, 0.20f64)
+    out.items.vampiric_chance = clamp_f64(out.items.vampiric_chance, 0.0f64, 1.0f64, 1.0f64)
+    out.items.vampiric_max_heal = clamp_i32(out.items.vampiric_max_heal, 0i32, 1024i32)
+    out.items.villager_reputation = clamp_f64(out.items.villager_reputation, 0.0f64, 1024.0f64, 75.0f64)
+    out.items.warp_hunger_cost = clamp_i32(out.items.warp_hunger_cost, 0i32, 20i32)
+    out.items.warp_cooldown = clamp_i32(out.items.warp_cooldown, 0i32, 3600i32)
+    out.items.whoopee_fart_chance = clamp_f64(out.items.whoopee_fart_chance, 0.0f64, 1.0f64, 0.12f64)
+    out.items.withered_chance = clamp_f64(out.items.withered_chance, 0.0f64, 1.0f64, 0.30f64)
+    out.items.withered_duration = clamp_i32(out.items.withered_duration, 0i32, 3600i32)
+    out.items.withered_level = clamp_i32(out.items.withered_level, 0i32, 10i32)
+    out.items.withered_cooldown = clamp_i32(out.items.withered_cooldown, 0i32, 3600i32)
+    out
+}
+
+/// Returns `true` when `idx` is allowed to generate as loot.
+@budget(max_heap_allocs: 0)
+pub fn config_can_generate(cfg: Config, idx: u8) -> bool {
+    (cfg.items.generate_as_loot & item_bit(idx)) != 0u64
+}
+
+/// Sets `generateAsLoot` for `idx`.
+@budget(max_heap_allocs: 0)
+pub fn config_set_generate(mut cfg: Config, idx: u8, enabled: bool) {
+    let bit: u64 = item_bit(idx)
+    if enabled {
+        cfg.items.generate_as_loot = (cfg.items.generate_as_loot | bit) & ALL_ARTIFACTS_LOOT_MASK
+    } else {
+        cfg.items.generate_as_loot = cfg.items.generate_as_loot & (~bit)
+    }
+}
+
+/// Returns `true` when every gameplay ability on artifact `idx` is disabled by config.
+@budget(max_heap_allocs: 0)
+pub fn is_item_cosmetic(cfg: Config, idx: u8) -> bool {
+    let it: ItemsConfig = cfg.items
+    match idx {
+        1u8 => !it.umbrella_is_glider && !it.umbrella_is_shield,
+        2u8 => !it.beef_enabled,
+        3u8 => !it.steak_enabled,
+        4u8 => it.plastic_drink_speed == 0.0f64 && it.plastic_eat_speed == 0.0f64,
+        5u8 => it.novelty_drink_speed == 0.0f64 && it.novelty_eat_speed == 0.0f64,
+        6u8 => it.snorkel_duration <= 0i32,
+        7u8 => it.nvg_strength <= 0.0f64,
+        8u8 => it.villager_reputation == 0.0f64,
+        9u8 => it.superstitious_looting <= 0i32,
+        10u8 => it.cowboy_mount_speed == 0.0f64,
+        11u8 => it.anglers_luck <= 0i32 && it.anglers_lure <= 0i32,
+        12u8 => it.lucky_scarf_fortune <= 0i32,
+        13u8 => !it.scarf_invis_enabled,
+        14u8 => it.cross_invuln_ticks == 0.0f64,
+        15u8 => it.panic_speed_level <= 0i32 || it.panic_speed_duration <= 0i32,
+        16u8 => it.shock_chance <= 0.0f64 && !it.shock_cancel_lightning,
+        17u8 => it.flame_chance <= 0.0f64 || it.flame_duration <= 0i32,
+        18u8 => it.thorn_chance <= 0.0f64 || it.thorn_max_damage <= 0i32,
+        19u8 => !it.sinking_enabled,
+        20u8 => it.shrinking_scale == 0.0f64,
+        21u8 => !it.cloud_enabled && it.cloud_safe_fall == 0.0f64,
+        22u8 => it.obsidian_duration <= 0i32,
+        23u8 => !it.antidote_enabled,
+        24u8 => it.attractor_level <= 0i32,
+        25u8 => it.crystal_heart_health == 0.0f64,
+        26u8 => it.flamingo_flight_duration <= 0i32,
+        27u8 => !it.chorus_totem_enabled,
+        28u8 => !it.warp_enabled && !it.warp_nullify_damage,
+        29u8 => it.digging_speed == 0.0f64 && it.digging_tier == TIER_NONE,
+        30u8 => it.feral_attack_speed == 0.0f64,
+        31u8 => it.power_glove_damage == 0.0f64,
+        32u8 => it.fire_gauntlet_duration <= 0.0f64,
+        33u8 => it.pocket_piston_knockback == 0.0f64,
+        34u8 => it.vampiric_ratio <= 0.0f64 || it.vampiric_chance <= 0.0f64 || it.vampiric_max_heal <= 0i32,
+        35u8 => it.golden_hook_xp == 0.0f64,
+        36u8 => it.onion_haste_level <= 0i32 || it.onion_duration_per_food <= 0i32,
+        37u8 => !it.pickaxe_heater_enabled,
+        38u8 => it.withered_chance <= 0.0f64 || it.withered_level <= 0i32 || it.withered_duration <= 0i32,
+        39u8 => !it.aqua_dashers_enabled,
+        40u8 => it.bunny_jump_strength == 0.0f64 && it.bunny_safe_fall == 0.0f64 && it.bunny_fall_damage_mult == 0.0f64,
+        41u8 => !it.kitty_repel_creepers && !it.kitty_repel_phantoms,
+        42u8 => it.running_speed == 0.0f64 && it.running_step_height == 0.0f64,
+        43u8 => !it.snowshoes_powder_snow && it.snowshoes_speed == 0.0f64,
+        44u8 => it.spikes_knockback_res == 0.0f64 && it.spikes_slip_res == 0.0f64,
+        45u8 => it.flippers_swim_speed == 0.0f64,
+        46u8 => !it.rooted_enabled && !it.rooted_grow_plants,
+        47u8 => !it.strider_enabled && !it.strider_cancel_hot_floor,
+        48u8 => it.whoopee_fart_chance <= 0.0f64,
+        _ => false,
+    }
+}
+
+priv fn cfg_bool(key: str, def: bool) -> bool needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, if def { "true" } else { "false" })
+    let t: str = raw.trim()
+    if t == "true" || t == "1" { true }
+    else if t == "false" || t == "0" { false }
+    else { def }
+}
+
+priv fn cfg_i32(key: str, def: i32) -> i32 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "$def")
+    let parsed: Option<i64> = try std.num.parse_i64(raw.trim())
+    let .Some(v) = parsed else { return def }
+    if v < -2147483648i64 || v > 2147483647i64 { def } else { v.to_i32() }
+}
+
+priv fn cfg_f64(key: str, def: f64) -> f64 needs { marrow.Save } {
+    let raw: str = marrow.Save.cfg_get(key, "$def")
+    let .Ok { value: v } = try std.num.parse_f64(raw.trim()) else { return def }
+    if std.f64.is_finite(v) { v } else { def }
+}
+
+priv fn put_bool(key: str, v: bool) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, if v { "true" } else { "false" })
+}
+
+priv fn put_i32(key: str, v: i32) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, "$v")
+}
+
+priv fn put_f64(key: str, v: f64) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, "$v")
+}
+
+/// Loads `Config` from `marrow.Save`, falling back to upstream 15.1.3 defaults.
+pub fn config_load() -> Config needs { marrow.Save } {
+    let c: Config = config_default()
+    c.general.artifact_rarity = cfg_f64("general.artifactRarity", c.general.artifact_rarity)
+    c.general.entity_equipment_chance = cfg_f64("general.entityEquipmentChance", c.general.entity_equipment_chance)
+    c.general.archaeology_chance = cfg_f64("general.archaeologyChance", c.general.archaeology_chance)
+    c.general.campsite_count = cfg_i32("general.campsite.campsiteCount", c.general.campsite_count)
+    c.general.campsite_min_y = cfg_i32("general.campsite.minY", c.general.campsite_min_y)
+    c.general.campsite_max_y = cfg_i32("general.campsite.maxY", c.general.campsite_max_y)
+    c.general.campsite_mimic_chance = cfg_f64("general.campsite.mimicChance", c.general.campsite_mimic_chance)
+    c.general.campsite_use_modded_chests = cfg_bool("general.campsite.useModdedChests", c.general.campsite_use_modded_chests)
+    c.general.campsite_allow_light_sources = cfg_bool("general.campsite.allowLightSources", c.general.campsite_allow_light_sources)
+    c.general.campsite_minimalist = cfg_bool("general.campsite.minimalistCampsites", c.general.campsite_minimalist)
+    c.general.allow_durability_enchantments = cfg_bool("general.durability.allowDurabilityEnchantments", c.general.allow_durability_enchantments)
+    c.general.enable_accessories_compat = cfg_bool("general.slots.enableAccessoriesCompat", c.general.enable_accessories_compat)
+
+    c.client.show_artifacts_on_players = cfg_bool("client.showArtifactsOnPlayers", c.client.show_artifacts_on_players)
+    c.client.show_first_person_gloves = cfg_bool("client.showFirstPersonGloves", c.client.show_first_person_gloves)
+    c.client.show_tooltips = cfg_bool("client.showTooltips", c.client.show_tooltips)
+    c.client.use_modded_mimic_textures = cfg_bool("client.useModdedMimicTextures", c.client.use_modded_mimic_textures)
+    c.client.enable_cooldown_overlay = cfg_bool("client.enableCooldownOverlay", c.client.enable_cooldown_overlay)
+    c.client.cooldown_overlay_offset = cfg_i32("client.cooldownOverlayOffset", c.client.cooldown_overlay_offset)
+    c.client.helium_flamingo_overlay_offset = cfg_i32("client.heliumFlamingoOverlayOffset", c.client.helium_flamingo_overlay_offset)
+
+    for i in 1u64..ITEM_COUNT {
+        let idx: u8 = i.to_u8()
+        let p: str = item_path(idx)
+        let en: bool = cfg_bool("items.$p.generateAsLoot", true)
+        config_set_generate(mut c, idx, en)
+    }
+
+    c.items.anglers_luck = cfg_i32("items.anglers_hat.luckOfTheSeaLevelBonus", c.items.anglers_luck)
+    c.items.anglers_lure = cfg_i32("items.anglers_hat.lureLevelBonus", c.items.anglers_lure)
+    c.items.antidote_enabled = cfg_bool("items.antidote_vessel.enabled", c.items.antidote_enabled)
+    c.items.antidote_max_duration = cfg_i32("items.antidote_vessel.maxEffectDuration", c.items.antidote_max_duration)
+    c.items.aqua_dashers_enabled = cfg_bool("items.aqua_dashers.enabled", c.items.aqua_dashers_enabled)
+    c.items.bunny_modify_hurt_sounds = cfg_bool("items.bunny_hoppers.modifyHurtSounds", c.items.bunny_modify_hurt_sounds)
+    c.items.bunny_fall_damage_mult = cfg_f64("items.bunny_hoppers.fallDamageMultiplier", c.items.bunny_fall_damage_mult)
+    c.items.bunny_jump_strength = cfg_f64("items.bunny_hoppers.jumpStrengthBonus", c.items.bunny_jump_strength)
+    c.items.bunny_safe_fall = cfg_f64("items.bunny_hoppers.safeFallDistanceBonus", c.items.bunny_safe_fall)
+    c.items.shrinking_scale = cfg_f64("items.charm_of_shrinking.scaleModifier", c.items.shrinking_scale)
+    c.items.sinking_enabled = cfg_bool("items.charm_of_sinking.enabled", c.items.sinking_enabled)
+    c.items.sinking_underwater_fall_damage = cfg_bool("items.charm_of_sinking.underwaterFallDamage", c.items.sinking_underwater_fall_damage)
+    c.items.sinking_oxygen_bonus = cfg_f64("items.charm_of_sinking.oxygenBonus", c.items.sinking_oxygen_bonus)
+    c.items.chorus_totem_enabled = cfg_bool("items.chorus_totem.enabled", c.items.chorus_totem_enabled)
+    c.items.chorus_totem_health = cfg_i32("items.chorus_totem.healthRestored", c.items.chorus_totem_health)
+    c.items.cloud_enabled = cfg_bool("items.cloud_in_a_bottle.enabled", c.items.cloud_enabled)
+    c.items.cloud_sprint_vy = cfg_f64("items.cloud_in_a_bottle.sprintJumpVerticalVelocity", c.items.cloud_sprint_vy)
+    c.items.cloud_sprint_vh = cfg_f64("items.cloud_in_a_bottle.sprintJumpHorizontalVelocity", c.items.cloud_sprint_vh)
+    c.items.cloud_safe_fall = cfg_f64("items.cloud_in_a_bottle.safeFallDistanceBonus", c.items.cloud_safe_fall)
+    c.items.cloud_fall_damage_mult = cfg_f64("items.cloud_in_a_bottle.fallDamageMultiplier", c.items.cloud_fall_damage_mult)
+    c.items.cowboy_mount_speed = cfg_f64("items.cowboy_hat.mountSpeedBonus", c.items.cowboy_mount_speed)
+    c.items.cross_invuln_ticks = cfg_f64("items.cross_necklace.bonusInvincibilityTicks", c.items.cross_invuln_ticks)
+    c.items.cross_cooldown = cfg_i32("items.cross_necklace.cooldown", c.items.cross_cooldown)
+    c.items.crystal_heart_health = cfg_f64("items.crystal_heart.healthBonus", c.items.crystal_heart_health)
+    c.items.digging_speed = cfg_f64("items.digging_claws.blockBreakSpeedBonus", c.items.digging_speed)
+    c.items.digging_tier = clamp_i32(cfg_i32("items.digging_claws.toolTier", c.items.digging_tier.to_i32()), 0i32, 5i32).to_u8()
+    c.items.plastic_drink_speed = cfg_f64("items.plastic_drinking_hat.drinkingSpeedBonus", c.items.plastic_drink_speed)
+    c.items.plastic_eat_speed = cfg_f64("items.plastic_drinking_hat.eatingSpeedBonus", c.items.plastic_eat_speed)
+    c.items.novelty_drink_speed = cfg_f64("items.novelty_drinking_hat.drinkingSpeedBonus", c.items.novelty_drink_speed)
+    c.items.novelty_eat_speed = cfg_f64("items.novelty_drinking_hat.eatingSpeedBonus", c.items.novelty_eat_speed)
+    c.items.beef_enabled = cfg_bool("items.everlasting_beef.enabled", c.items.beef_enabled)
+    c.items.beef_cooldown = cfg_i32("items.everlasting_beef.cooldown", c.items.beef_cooldown)
+    c.items.beef_drop_rate = cfg_f64("items.everlasting_beef.dropRate", c.items.beef_drop_rate)
+    c.items.steak_enabled = cfg_bool("items.eternal_steak.enabled", c.items.steak_enabled)
+    c.items.steak_cooldown = cfg_i32("items.eternal_steak.cooldown", c.items.steak_cooldown)
+    c.items.feral_attack_speed = cfg_f64("items.feral_claws.attackSpeedBonus", c.items.feral_attack_speed)
+    c.items.fire_gauntlet_duration = cfg_f64("items.fire_gauntlet.fireDuration", c.items.fire_gauntlet_duration)
+    c.items.flame_chance = cfg_f64("items.flame_pendant.strikeChance", c.items.flame_chance)
+    c.items.flame_duration = cfg_i32("items.flame_pendant.fireDuration", c.items.flame_duration)
+    c.items.flame_grant_fire_res = cfg_bool("items.flame_pendant.grantFireResistance", c.items.flame_grant_fire_res)
+    c.items.flame_cooldown = cfg_i32("items.flame_pendant.cooldown", c.items.flame_cooldown)
+    c.items.flippers_swim_speed = cfg_f64("items.flippers.swimSpeedBonus", c.items.flippers_swim_speed)
+    c.items.golden_hook_xp = cfg_f64("items.golden_hook.entityExperienceBonus", c.items.golden_hook_xp)
+    c.items.flamingo_flight_duration = cfg_i32("items.helium_flamingo.flightDuration", c.items.flamingo_flight_duration)
+    c.items.flamingo_recharge_duration = cfg_i32("items.helium_flamingo.rechargeDuration", c.items.flamingo_recharge_duration)
+    c.items.flamingo_cooldown = cfg_i32("items.helium_flamingo.cooldown", c.items.flamingo_cooldown)
+    c.items.kitty_modify_hurt_sounds = cfg_bool("items.kitty_slippers.modifyHurtSounds", c.items.kitty_modify_hurt_sounds)
+    c.items.kitty_repel_creepers = cfg_bool("items.kitty_slippers.repelCreepers", c.items.kitty_repel_creepers)
+    c.items.kitty_repel_phantoms = cfg_bool("items.kitty_slippers.repelPhantoms", c.items.kitty_repel_phantoms)
+    c.items.lucky_scarf_fortune = cfg_i32("items.lucky_scarf.fortuneLevelBonus", c.items.lucky_scarf_fortune)
+    c.items.nvg_strength = cfg_f64("items.night_vision_goggles.strength", c.items.nvg_strength)
+    c.items.obsidian_duration = cfg_i32("items.obsidian_skull.fireResistanceDuration", c.items.obsidian_duration)
+    c.items.obsidian_cooldown = cfg_i32("items.obsidian_skull.cooldown", c.items.obsidian_cooldown)
+    c.items.onion_duration_per_food = cfg_i32("items.onion_ring.hasteDurationPerFoodPoint", c.items.onion_duration_per_food)
+    c.items.onion_haste_level = cfg_i32("items.onion_ring.hasteLevel", c.items.onion_haste_level)
+    c.items.panic_speed_level = cfg_i32("items.panic_necklace.speedLevel", c.items.panic_speed_level)
+    c.items.panic_speed_duration = cfg_i32("items.panic_necklace.speedDuration", c.items.panic_speed_duration)
+    c.items.panic_cooldown = cfg_i32("items.panic_necklace.cooldown", c.items.panic_cooldown)
+    c.items.pickaxe_heater_enabled = cfg_bool("items.pickaxe_heater.enabled", c.items.pickaxe_heater_enabled)
+    c.items.pocket_piston_knockback = cfg_f64("items.pocket_piston.attackKnockbackBonus", c.items.pocket_piston_knockback)
+    c.items.power_glove_damage = cfg_f64("items.power_glove.attackDamageBonus", c.items.power_glove_damage)
+    c.items.rooted_enabled = cfg_bool("items.rooted_boots.enabled", c.items.rooted_enabled)
+    c.items.rooted_duration = cfg_i32("items.rooted_boots.hungerReplenishingDuration", c.items.rooted_duration)
+    c.items.rooted_grow_plants = cfg_bool("items.rooted_boots.growPlantsAfterEating", c.items.rooted_grow_plants)
+    c.items.running_speed = cfg_f64("items.running_shoes.sprintingSpeedBonus", c.items.running_speed)
+    c.items.running_step_height = cfg_f64("items.running_shoes.sprintingStepHeightBonus", c.items.running_step_height)
+    c.items.scarf_invis_enabled = cfg_bool("items.scarf_of_invisibility.enabled", c.items.scarf_invis_enabled)
+    c.items.scarf_hide_when_invisible = cfg_bool("items.scarf_of_invisibility.hideWhenInvisible", c.items.scarf_hide_when_invisible)
+    c.items.scarf_hide_effect_particles = cfg_bool("items.scarf_of_invisibility.hidesEffectParticles", c.items.scarf_hide_effect_particles)
+    c.items.shock_chance = cfg_f64("items.shock_pendant.strikeChance", c.items.shock_chance)
+    c.items.shock_cancel_lightning = cfg_bool("items.shock_pendant.cancelLightningDamage", c.items.shock_cancel_lightning)
+    c.items.shock_cooldown = cfg_i32("items.shock_pendant.cooldown", c.items.shock_cooldown)
+    c.items.snorkel_infinite = cfg_bool("items.snorkel.isInfinite", c.items.snorkel_infinite)
+    c.items.snorkel_duration = cfg_i32("items.snorkel.waterBreathingDuration", c.items.snorkel_duration)
+    c.items.snowshoes_powder_snow = cfg_bool("items.snowshoes.allowWalkingOnPowderedSnow", c.items.snowshoes_powder_snow)
+    c.items.snowshoes_speed = cfg_f64("items.snowshoes.movementSpeedOnSnowBonus", c.items.snowshoes_speed)
+    c.items.spikes_knockback_res = cfg_f64("items.steadfast_spikes.knockbackResistance", c.items.spikes_knockback_res)
+    c.items.spikes_slip_res = cfg_f64("items.steadfast_spikes.slipperinessReduction", c.items.spikes_slip_res)
+    c.items.strider_enabled = cfg_bool("items.strider_shoes.enabled", c.items.strider_enabled)
+    c.items.strider_cancel_hot_floor = cfg_bool("items.strider_shoes.cancelHotFloorDamage", c.items.strider_cancel_hot_floor)
+    c.items.superstitious_looting = cfg_i32("items.superstitious_hat.lootingLevelBonus", c.items.superstitious_looting)
+    c.items.thorn_chance = cfg_f64("items.thorn_pendant.strikeChance", c.items.thorn_chance)
+    c.items.thorn_min_damage = cfg_i32("items.thorn_pendant.minDamage", c.items.thorn_min_damage)
+    c.items.thorn_max_damage = cfg_i32("items.thorn_pendant.maxDamage", c.items.thorn_max_damage)
+    c.items.thorn_cooldown = cfg_i32("items.thorn_pendant.cooldown", c.items.thorn_cooldown)
+    c.items.umbrella_is_shield = cfg_bool("items.umbrella.isShield", c.items.umbrella_is_shield)
+    c.items.umbrella_is_glider = cfg_bool("items.umbrella.isGlider", c.items.umbrella_is_glider)
+    c.items.attractor_level = cfg_i32("items.universal_attractor.magnetismLevel", c.items.attractor_level)
+    c.items.vampiric_ratio = cfg_f64("items.vampiric_glove.absorptionRatio", c.items.vampiric_ratio)
+    c.items.vampiric_chance = cfg_f64("items.vampiric_glove.absorptionChance", c.items.vampiric_chance)
+    c.items.vampiric_max_heal = cfg_i32("items.vampiric_glove.maxHealingPerHit", c.items.vampiric_max_heal)
+    c.items.villager_reputation = cfg_f64("items.villager_hat.reputationBonus", c.items.villager_reputation)
+    c.items.warp_enabled = cfg_bool("items.warp_drive.enabled", c.items.warp_enabled)
+    c.items.warp_hunger_cost = cfg_i32("items.warp_drive.hungerCost", c.items.warp_hunger_cost)
+    c.items.warp_nullify_damage = cfg_bool("items.warp_drive.nullifyEnderPearlDamage", c.items.warp_nullify_damage)
+    c.items.warp_cooldown = cfg_i32("items.warp_drive.cooldown", c.items.warp_cooldown)
+    c.items.whoopee_fart_chance = cfg_f64("items.whoopee_cushion.fartChance", c.items.whoopee_fart_chance)
+    c.items.withered_chance = cfg_f64("items.withered_bracelet.witherChance", c.items.withered_chance)
+    c.items.withered_duration = cfg_i32("items.withered_bracelet.witherDuration", c.items.withered_duration)
+    c.items.withered_level = cfg_i32("items.withered_bracelet.witherLevel", c.items.withered_level)
+    c.items.withered_cooldown = cfg_i32("items.withered_bracelet.cooldown", c.items.withered_cooldown)
+    config_sanitize(c)
+}
+
+/// Persists `cfg` through `marrow.Save.cfg_set`.
+pub fn config_save(raw: Config) needs { marrow.Save } {
+    let c: Config = config_sanitize(raw)
+    put_f64("general.artifactRarity", c.general.artifact_rarity)
+    put_f64("general.entityEquipmentChance", c.general.entity_equipment_chance)
+    put_f64("general.archaeologyChance", c.general.archaeology_chance)
+    put_i32("general.campsite.campsiteCount", c.general.campsite_count)
+    put_i32("general.campsite.minY", c.general.campsite_min_y)
+    put_i32("general.campsite.maxY", c.general.campsite_max_y)
+    put_f64("general.campsite.mimicChance", c.general.campsite_mimic_chance)
+    put_bool("general.campsite.useModdedChests", c.general.campsite_use_modded_chests)
+    put_bool("general.campsite.allowLightSources", c.general.campsite_allow_light_sources)
+    put_bool("general.campsite.minimalistCampsites", c.general.campsite_minimalist)
+    put_bool("general.durability.allowDurabilityEnchantments", c.general.allow_durability_enchantments)
+    put_bool("general.slots.enableAccessoriesCompat", c.general.enable_accessories_compat)
+
+    put_bool("client.showArtifactsOnPlayers", c.client.show_artifacts_on_players)
+    put_bool("client.showFirstPersonGloves", c.client.show_first_person_gloves)
+    put_bool("client.showTooltips", c.client.show_tooltips)
+    put_bool("client.useModdedMimicTextures", c.client.use_modded_mimic_textures)
+    put_bool("client.enableCooldownOverlay", c.client.enable_cooldown_overlay)
+    put_i32("client.cooldownOverlayOffset", c.client.cooldown_overlay_offset)
+    put_i32("client.heliumFlamingoOverlayOffset", c.client.helium_flamingo_overlay_offset)
+
+    for i in 1u64..ITEM_COUNT {
+        let idx: u8 = i.to_u8()
+        let p: str = item_path(idx)
+        put_bool("items.$p.generateAsLoot", config_can_generate(c, idx))
+    }
+
+    put_i32("items.anglers_hat.luckOfTheSeaLevelBonus", c.items.anglers_luck)
+    put_i32("items.anglers_hat.lureLevelBonus", c.items.anglers_lure)
+    put_bool("items.antidote_vessel.enabled", c.items.antidote_enabled)
+    put_i32("items.antidote_vessel.maxEffectDuration", c.items.antidote_max_duration)
+    put_bool("items.aqua_dashers.enabled", c.items.aqua_dashers_enabled)
+    put_bool("items.bunny_hoppers.modifyHurtSounds", c.items.bunny_modify_hurt_sounds)
+    put_f64("items.bunny_hoppers.fallDamageMultiplier", c.items.bunny_fall_damage_mult)
+    put_f64("items.bunny_hoppers.jumpStrengthBonus", c.items.bunny_jump_strength)
+    put_f64("items.bunny_hoppers.safeFallDistanceBonus", c.items.bunny_safe_fall)
+    put_f64("items.charm_of_shrinking.scaleModifier", c.items.shrinking_scale)
+    put_bool("items.charm_of_sinking.enabled", c.items.sinking_enabled)
+    put_bool("items.charm_of_sinking.underwaterFallDamage", c.items.sinking_underwater_fall_damage)
+    put_f64("items.charm_of_sinking.oxygenBonus", c.items.sinking_oxygen_bonus)
+    put_bool("items.chorus_totem.enabled", c.items.chorus_totem_enabled)
+    put_i32("items.chorus_totem.healthRestored", c.items.chorus_totem_health)
+    put_bool("items.cloud_in_a_bottle.enabled", c.items.cloud_enabled)
+    put_f64("items.cloud_in_a_bottle.sprintJumpVerticalVelocity", c.items.cloud_sprint_vy)
+    put_f64("items.cloud_in_a_bottle.sprintJumpHorizontalVelocity", c.items.cloud_sprint_vh)
+    put_f64("items.cloud_in_a_bottle.safeFallDistanceBonus", c.items.cloud_safe_fall)
+    put_f64("items.cloud_in_a_bottle.fallDamageMultiplier", c.items.cloud_fall_damage_mult)
+    put_f64("items.cowboy_hat.mountSpeedBonus", c.items.cowboy_mount_speed)
+    put_f64("items.cross_necklace.bonusInvincibilityTicks", c.items.cross_invuln_ticks)
+    put_i32("items.cross_necklace.cooldown", c.items.cross_cooldown)
+    put_f64("items.crystal_heart.healthBonus", c.items.crystal_heart_health)
+    put_f64("items.digging_claws.blockBreakSpeedBonus", c.items.digging_speed)
+    put_i32("items.digging_claws.toolTier", c.items.digging_tier.to_i32())
+    put_f64("items.plastic_drinking_hat.drinkingSpeedBonus", c.items.plastic_drink_speed)
+    put_f64("items.plastic_drinking_hat.eatingSpeedBonus", c.items.plastic_eat_speed)
+    put_f64("items.novelty_drinking_hat.drinkingSpeedBonus", c.items.novelty_drink_speed)
+    put_f64("items.novelty_drinking_hat.eatingSpeedBonus", c.items.novelty_eat_speed)
+    put_bool("items.everlasting_beef.enabled", c.items.beef_enabled)
+    put_i32("items.everlasting_beef.cooldown", c.items.beef_cooldown)
+    put_f64("items.everlasting_beef.dropRate", c.items.beef_drop_rate)
+    put_bool("items.eternal_steak.enabled", c.items.steak_enabled)
+    put_i32("items.eternal_steak.cooldown", c.items.steak_cooldown)
+    put_f64("items.feral_claws.attackSpeedBonus", c.items.feral_attack_speed)
+    put_f64("items.fire_gauntlet.fireDuration", c.items.fire_gauntlet_duration)
+    put_f64("items.flame_pendant.strikeChance", c.items.flame_chance)
+    put_i32("items.flame_pendant.fireDuration", c.items.flame_duration)
+    put_bool("items.flame_pendant.grantFireResistance", c.items.flame_grant_fire_res)
+    put_i32("items.flame_pendant.cooldown", c.items.flame_cooldown)
+    put_f64("items.flippers.swimSpeedBonus", c.items.flippers_swim_speed)
+    put_f64("items.golden_hook.entityExperienceBonus", c.items.golden_hook_xp)
+    put_i32("items.helium_flamingo.flightDuration", c.items.flamingo_flight_duration)
+    put_i32("items.helium_flamingo.rechargeDuration", c.items.flamingo_recharge_duration)
+    put_i32("items.helium_flamingo.cooldown", c.items.flamingo_cooldown)
+    put_bool("items.kitty_slippers.modifyHurtSounds", c.items.kitty_modify_hurt_sounds)
+    put_bool("items.kitty_slippers.repelCreepers", c.items.kitty_repel_creepers)
+    put_bool("items.kitty_slippers.repelPhantoms", c.items.kitty_repel_phantoms)
+    put_i32("items.lucky_scarf.fortuneLevelBonus", c.items.lucky_scarf_fortune)
+    put_f64("items.night_vision_goggles.strength", c.items.nvg_strength)
+    put_i32("items.obsidian_skull.fireResistanceDuration", c.items.obsidian_duration)
+    put_i32("items.obsidian_skull.cooldown", c.items.obsidian_cooldown)
+    put_i32("items.onion_ring.hasteDurationPerFoodPoint", c.items.onion_duration_per_food)
+    put_i32("items.onion_ring.hasteLevel", c.items.onion_haste_level)
+    put_i32("items.panic_necklace.speedLevel", c.items.panic_speed_level)
+    put_i32("items.panic_necklace.speedDuration", c.items.panic_speed_duration)
+    put_i32("items.panic_necklace.cooldown", c.items.panic_cooldown)
+    put_bool("items.pickaxe_heater.enabled", c.items.pickaxe_heater_enabled)
+    put_f64("items.pocket_piston.attackKnockbackBonus", c.items.pocket_piston_knockback)
+    put_f64("items.power_glove.attackDamageBonus", c.items.power_glove_damage)
+    put_bool("items.rooted_boots.enabled", c.items.rooted_enabled)
+    put_i32("items.rooted_boots.hungerReplenishingDuration", c.items.rooted_duration)
+    put_bool("items.rooted_boots.growPlantsAfterEating", c.items.rooted_grow_plants)
+    put_f64("items.running_shoes.sprintingSpeedBonus", c.items.running_speed)
+    put_f64("items.running_shoes.sprintingStepHeightBonus", c.items.running_step_height)
+    put_bool("items.scarf_of_invisibility.enabled", c.items.scarf_invis_enabled)
+    put_bool("items.scarf_of_invisibility.hideWhenInvisible", c.items.scarf_hide_when_invisible)
+    put_bool("items.scarf_of_invisibility.hidesEffectParticles", c.items.scarf_hide_effect_particles)
+    put_f64("items.shock_pendant.strikeChance", c.items.shock_chance)
+    put_bool("items.shock_pendant.cancelLightningDamage", c.items.shock_cancel_lightning)
+    put_i32("items.shock_pendant.cooldown", c.items.shock_cooldown)
+    put_bool("items.snorkel.isInfinite", c.items.snorkel_infinite)
+    put_i32("items.snorkel.waterBreathingDuration", c.items.snorkel_duration)
+    put_bool("items.snowshoes.allowWalkingOnPowderedSnow", c.items.snowshoes_powder_snow)
+    put_f64("items.snowshoes.movementSpeedOnSnowBonus", c.items.snowshoes_speed)
+    put_f64("items.steadfast_spikes.knockbackResistance", c.items.spikes_knockback_res)
+    put_f64("items.steadfast_spikes.slipperinessReduction", c.items.spikes_slip_res)
+    put_bool("items.strider_shoes.enabled", c.items.strider_enabled)
+    put_bool("items.strider_shoes.cancelHotFloorDamage", c.items.strider_cancel_hot_floor)
+    put_i32("items.superstitious_hat.lootingLevelBonus", c.items.superstitious_looting)
+    put_f64("items.thorn_pendant.strikeChance", c.items.thorn_chance)
+    put_i32("items.thorn_pendant.minDamage", c.items.thorn_min_damage)
+    put_i32("items.thorn_pendant.maxDamage", c.items.thorn_max_damage)
+    put_i32("items.thorn_pendant.cooldown", c.items.thorn_cooldown)
+    put_bool("items.umbrella.isShield", c.items.umbrella_is_shield)
+    put_bool("items.umbrella.isGlider", c.items.umbrella_is_glider)
+    put_i32("items.universal_attractor.magnetismLevel", c.items.attractor_level)
+    put_f64("items.vampiric_glove.absorptionRatio", c.items.vampiric_ratio)
+    put_f64("items.vampiric_glove.absorptionChance", c.items.vampiric_chance)
+    put_i32("items.vampiric_glove.maxHealingPerHit", c.items.vampiric_max_heal)
+    put_f64("items.villager_hat.reputationBonus", c.items.villager_reputation)
+    put_bool("items.warp_drive.enabled", c.items.warp_enabled)
+    put_i32("items.warp_drive.hungerCost", c.items.warp_hunger_cost)
+    put_bool("items.warp_drive.nullifyEnderPearlDamage", c.items.warp_nullify_damage)
+    put_i32("items.warp_drive.cooldown", c.items.warp_cooldown)
+    put_f64("items.whoopee_cushion.fartChance", c.items.whoopee_fart_chance)
+    put_f64("items.withered_bracelet.witherChance", c.items.withered_chance)
+    put_i32("items.withered_bracelet.witherDuration", c.items.withered_duration)
+    put_i32("items.withered_bracelet.witherLevel", c.items.withered_level)
+    put_i32("items.withered_bracelet.cooldown", c.items.withered_cooldown)
+}

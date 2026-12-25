@@ -1,0 +1,80 @@
+{
+  "texture_size": [
+    64,
+    32
+  ],
+  "textures": {
+    "0": "artifacts:entity/wearable/scarf_of_invisibility",
+    "particle": "artifacts:entity/wearable/scarf_of_invisibility"
+  },
+  "elements": [
+    {
+      "from": [
+        8,
+        -4,
+        8
+      ],
+      "to": [
+        13,
+        8,
+        10
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            8.5,
+            1,
+            9.75,
+            7
+          ],
+          "texture": "#0"
+        },
+        "south": {
+          "uv": [
+            10.25,
+            1,
+            11.5,
+            7
+          ],
+          "texture": "#0"
+        },
+        "east": {
+          "uv": [
+            8,
+            1,
+            8.5,
+            7
+          ],
+          "texture": "#0"
+        },
+        "west": {
+          "uv": [
+            9.75,
+            1,
+            10.25,
+            7
+          ],
+          "texture": "#0"
+        },
+        "up": {
+          "uv": [
+            9.75,
+            1,
+            8.5,
+            0
+          ],
+          "texture": "#0"
+        },
+        "down": {
+          "uv": [
+            11,
+            0,
+            9.75,
+            1
+          ],
+          "texture": "#0"
+        }
+      }
+    }
+  ]
+}

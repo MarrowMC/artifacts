@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:chest",
+  "pools": [
+    {
+      "entries": [
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/villager_hat"
+        },
+        {
+          "type": "minecraft:loot_table",
+          "value": "artifacts:items/snowshoes"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "artifacts:inject/chests/village/village_taiga_house"
+}

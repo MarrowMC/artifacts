@@ -1,0 +1,306 @@
+namespace artifacts
+
+// Server-side `MimicEntity` state machine, AI (dormancy, attack, peaceful panic,
+// random face, hopping), projectile deflection, sounds, XP reward, and spawn egg
+// placement/dispensing.
+
+/// Maximum simultaneously tracked live Mimics in server memory.
+pub const MAX_LIVE_MIMICS: u64 = 512u64
+/// Upstream Mimic XP reward on player kill.
+pub const MIMIC_XP_REWARD: i32 = 10i32
+/// Upstream Mimic melee attack damage.
+pub const MIMIC_ATTACK_DAMAGE: f32 = 5.0f32
+/// Upstream Mimic knockback resistance.
+pub const MIMIC_KNOCKBACK_RES: f64 = 0.8f64
+/// Upstream Mimic dormant wake distance (squared: 3.5 blocks / line of sight, or 16 when awake).
+pub const MIMIC_DORMANT_WAKE_DIST_SQ: f64 = 6.25f64
+/// Upstream Mimic follow range squared (`16 * 16`).
+pub const MIMIC_FOLLOW_RANGE_SQ: f64 = 256.0f64
+/// Upstream Mimic melee contact reach squared (`1.5 * 1.5`).
+pub const MIMIC_MELEE_RANGE_SQ: f64 = 2.25f64
+
+/// Runtime state for one live `artifacts:mimic` entity.
+@derive(Copy, Eq)
+pub struct MimicState {
+    /// Live `ai.EntityId` handle.
+    pub entity: ai.EntityId
+    /// Entity UUID high 64 bits (`0` until resolved).
+    pub uuid_hi: u64
+    /// Entity UUID low 64 bits (`0` until resolved).
+    pub uuid_lo: u64
+    /// `true` while disguised as a motionless chest.
+    pub dormant: bool
+    /// Horizontal facing (`0=south, 1=west, 2=north, 3=east, 255=none`).
+    pub facing: u8
+    /// Consecutive ticks airborne (drives lid opening & projectile immunity).
+    pub ticks_in_air: i32
+    /// Remaining ticks before next melee contact hit.
+    pub attack_cooldown: i32
+    /// Remaining ticks before next hop.
+    pub jump_delay: i32
+    /// Remaining ticks before picking a new idle yaw.
+    pub face_delay: i32
+    /// Desired yaw in degrees.
+    pub target_yaw: f32
+    /// Currently targeted player entity ID (`0` when none).
+    pub target_player: u32
+    /// `true` once `KNOCKBACK_RESISTANCE = 0.8` was applied.
+    pub attrs_applied: bool
+    /// `true` once death sound / XP were emitted (prevents duplicate rewards).
+    pub died: bool
+}
+
+/// Converts a horizontal facing code (`0=S, 1=W, 2=N, 3=E`) to Minecraft yaw degrees.
+@budget(max_heap_allocs: 0)
+pub fn facing_to_yaw(facing: u8) -> f32 {
+    match facing {
+        0u8 => 0.0f32,
+        1u8 => 90.0f32,
+        2u8 => 180.0f32,
+        3u8 => -90.0f32,
+        _ => 0.0f32,
+    }
+}
+
+/// Creates a fresh `MimicState`.
+@budget(max_heap_allocs: 0)
+pub fn mimic_state_new(entity: ai.EntityId, dormant: bool, facing: u8) -> MimicState {
+    MimicState {
+        entity
+        uuid_hi: 0u64
+        uuid_lo: 0u64
+        dormant
+        facing: if facing <= 3u8 { facing } else { 255u8 }
+        ticks_in_air: 0i32
+        attack_cooldown: 0i32
+        jump_delay: 15i32
+        face_delay: 40i32
+        target_yaw: facing_to_yaw(facing)
+        target_player: 0u32
+        attrs_applied: false
+        died: false
+    }
+}
+
+/// Returns `true` when a grounded Mimic deflects an incoming projectile (upstream `MimicEntity.hurtServer`).
+@budget(max_heap_allocs: 0)
+pub fn mimic_should_deflect_hit(ticks_in_air: i32, combat_flags: u32) -> bool {
+    ticks_in_air <= 0i32
+        && (combat_flags & marrow.COMBAT_FLAG_PROJECTILE) != 0u32
+        && (combat_flags & marrow.COMBAT_FLAG_BYPASSES_ARMOR) == 0u32
+}
+
+/// Computes `atan2(y, x)` in radians without extra dependencies (accurate to < 0.005 rad).
+@budget(max_heap_allocs: 0)
+pub fn fast_atan2(y: f64, x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793f64
+    if x == 0.0f64 && y == 0.0f64 { return 0.0f64 }
+    let ax: f64 = std.f64.abs(x)
+    let ay: f64 = std.f64.abs(y)
+    let mn: f64 = if ax < ay { ax } else { ay }
+    let mx: f64 = if ax < ay { ay } else { ax }
+    let a: f64 = mn / mx
+    let s: f64 = a * a
+    let r: f64 = ((-0.0464964749f64 * s + 0.15931422f64) * s - 0.327622764f64) * s * a + a
+    if ay > ax { r = pi * 0.5f64 - r }
+    if x < 0.0f64 { r = pi - r }
+    if y < 0.0f64 { r = -r }
+    r
+}
+
+/// Returns the Minecraft yaw in degrees pointing from `(0, 0)` toward `(dx, dz)`.
+@budget(max_heap_allocs: 0)
+pub fn yaw_toward(dx: f64, dz: f64) -> f32 {
+    let rad: f64 = fast_atan2(-dx, dz)
+    (rad * (180.0f64 / 3.141592653589793f64)).to_f32()
+}
+
+/// Finds a tracked mimic index by entity handle (matching lower 32-bit MC ID when non-transient).
+@budget(max_heap_allocs: 0)
+pub fn mimic_find(mimics: [MimicState], entity: ai.EntityId) -> Option<u64> {
+    if entity.bits == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < mimics.len() {
+        if mimics[i].entity.bits == entity.bits { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Spawns an `artifacts:mimic` at `(dim, pos)` and registers it in `mimics`.
+pub fn mimic_spawn(
+    mut mimics: Vec<MimicState>,
+    ht: HashTable,
+    dim: i32,
+    pos: marrow.Vec3d,
+    dormant: bool,
+    facing: u8,
+) -> ai.EntityId needs { marrow.Data, marrow.WorldWrite } {
+    let .Some(def_id) = marrow.Data.find_def_id(content.TBL_ENTITY.to_u8(), ht.ent_mimic) else {
+        return ai.ENTITY_NULL
+    }
+    let eid: ai.EntityId = marrow.WorldWrite.spawn_entity(def_id, dim, pos, 0.4375f32, 0.875f32, 60.0f32)
+    if eid.bits == 0u64 { return ai.ENTITY_NULL }
+    if facing <= 3u8 {
+        let _ = marrow.WorldWrite.entity_set_pose(eid, pos.x, pos.y, pos.z, facing_to_yaw(facing), 0.0f32)
+    }
+    if mimics.len() < MAX_LIVE_MIMICS {
+        mimics.push(mimic_state_new(eid, dormant, facing))
+    }
+    eid
+}
+
+/// Wakes a Mimic and optionally sets its target player.
+@budget(max_heap_allocs: 0)
+pub fn mimic_wake(mut m: MimicState, target_player: u32) {
+    m.dormant = false
+    m.facing = 255u8
+    if target_player != 0u32 {
+        m.target_player = target_player
+    }
+}
+
+/// Advances one live `MimicState` for one server tick. Returns `false` if the entity is gone.
+pub fn mimic_tick_one(
+    mut m: MimicState,
+    ht: HashTable,
+    tick: u64,
+    players: [u32],
+    mut rng: Rng,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if m.died { return false }
+    let .Some(info) = marrow.WorldRead.entity_get(m.entity) else {
+        return true // may still be resolving a transient handle on spawn tick
+    }
+    if (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 || info.health <= 0.0f32 {
+        return false
+    }
+    if m.uuid_hi == 0u64 && m.uuid_lo == 0u64 {
+        if marrow.WorldRead.entity_uuid(m.entity) is .Some((hi, lo)) {
+            m.uuid_hi = hi
+            m.uuid_lo = lo
+        }
+    }
+    if !m.attrs_applied {
+        let kb_h: u64 = prim.id_hash_full("minecraft:knockback_resistance")
+        if marrow.WorldWrite.entity_attr_modifier_set(m.entity, kb_h, "artifacts:mimic_kb_res", MIMIC_KNOCKBACK_RES, marrow.ATTR_OP_ADD_VALUE, false) {
+            m.attrs_applied = true
+        }
+    }
+
+    let on_ground: bool = (info.flags & marrow.ENTITY_FLAG_ON_GROUND) != 0u32
+    // Dormant 20-tick throttle when no player is nearby.
+    if m.dormant && on_ground && (tick % 20u64) != 0u64 {
+        return true
+    }
+
+    // Track airborne ticks and play landing sound (`artifacts:entity.mimic.close`).
+    if !on_ground {
+        m.ticks_in_air += 1i32
+    } else if m.ticks_in_air > 0i32 {
+        let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
+        marrow.WorldWrite.play_sound(ht.snd_mimic_close, 0u64, info.dim, info.pos, 1.0f32, pitch, 0u16)
+        m.ticks_in_air = 0i32
+    }
+    if m.attack_cooldown > 0i32 {
+        m.attack_cooldown -= 1i32
+    }
+
+    let peaceful: bool = match marrow.WorldRead.world_info(info.dim) {
+        .Some(wi) => wi.difficulty == marrow.DIFFICULTY_PEACEFUL,
+        .None => false,
+    }
+
+    // Locate closest valid non-invulnerable, non-spectator player in the same dimension.
+    let best_pid: u32 = 0u32
+    let best_d2: f64 = MIMIC_FOLLOW_RANGE_SQ
+    let best_pos: marrow.Vec3d = info.pos
+    for pi in 0u64..players.len() {
+        let pid: u32 = players[pi]
+        if marrow.WorldRead.player_dim(pid) != info.dim { continue }
+        let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { continue }
+        if (pv.flags & (marrow.PLAYER_FLAG_DEAD | marrow.PLAYER_FLAG_INVULNERABLE)) != 0u32 { continue }
+        if pv.game_mode == marrow.GAME_MODE_CREATIVE || pv.game_mode == marrow.GAME_MODE_SPECTATOR { continue }
+        let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+        let dx: f64 = pp.x - info.pos.x
+        let dy: f64 = pp.y - info.pos.y
+        let dz: f64 = pp.z - info.pos.z
+        let d2: f64 = dx * dx + dy * dy + dz * dz
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_pid = pid
+            best_pos = pp
+        }
+    }
+
+    if m.dormant {
+        if best_pid != 0u32 && best_d2 <= MIMIC_DORMANT_WAKE_DIST_SQ && !peaceful {
+            mimic_wake(mut m, best_pid)
+        } else {
+            return true
+        }
+    }
+
+    let aggressive: bool = false
+    if best_pid != 0u32 {
+        m.target_player = best_pid
+        let dx: f64 = best_pos.x - info.pos.x
+        let dz: f64 = best_pos.z - info.pos.z
+        if peaceful {
+            // PanicGoal: hop away from the player.
+            m.target_yaw = yaw_toward(-dx, -dz)
+            aggressive = true
+        } else {
+            // AttackGoal: face and hop toward the player.
+            m.target_yaw = yaw_toward(dx, dz)
+            aggressive = true
+            let _ = marrow.WorldWrite.entity_look_at(m.entity, best_pos)
+            if m.attack_cooldown <= 0i32 && best_d2 <= MIMIC_MELEE_RANGE_SQ {
+                m.attack_cooldown = 20i32
+                let target_eid: ai.EntityId = live_entity_id(best_pid)
+                let _ = marrow.WorldWrite.apply_damage(target_eid, ht.dmg_mob_attack, MIMIC_ATTACK_DAMAGE, m.entity)
+            }
+        }
+    } else {
+        m.target_player = 0u32
+        m.face_delay -= 1i32
+        if m.face_delay <= 0i32 {
+            m.face_delay = rng_range_i32(mut rng, 40i32, 100i32)
+            m.target_yaw = (rng_f32(mut rng) * 360.0f32) - 180.0f32
+        }
+    }
+
+    // Slime-like hop movement controller.
+    if on_ground {
+        m.jump_delay -= 1i32
+        if m.jump_delay <= 0i32 {
+            m.jump_delay = if aggressive {
+                rng_range_i32(mut rng, 6i32, 14i32)
+            } else {
+                rng_range_i32(mut rng, 20i32, 40i32)
+            }
+            let rad: f64 = m.target_yaw.to_f64() * (3.141592653589793f64 / 180.0f64)
+            let speed: f64 = if aggressive { 0.42f64 } else { 0.22f64 }
+            let vx: f32 = (-std.f64.sin(rad) * speed).to_f32()
+            let vz: f32 = (std.f64.cos(rad) * speed).to_f32()
+            let _ = marrow.WorldWrite.entity_set_velocity(m.entity, vx, 0.48f32, vz)
+            let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
+            marrow.WorldWrite.play_sound(ht.snd_mimic_open, 0u64, info.dim, info.pos, 1.0f32, pitch, 0u16)
+        }
+    }
+    true
+}
+
+/// Offsets `(x, y, z)` by one block along vanilla 3D face `0..=5` (`D, U, N, S, W, E`).
+@budget(max_heap_allocs: 0)
+pub fn offset_face(x: i32, y: i32, z: i32, face: u8) -> (i32, i32, i32) {
+    match face {
+        0u8 => (x, y - 1i32, z),
+        1u8 => (x, y + 1i32, z),
+        2u8 => (x, y, z - 1i32),
+        3u8 => (x, y, z + 1i32),
+        4u8 => (x - 1i32, y, z),
+        5u8 => (x + 1i32, y, z),
+        _ => (x, y + 1i32, z),
+    }
+}

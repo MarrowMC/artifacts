@@ -1,0 +1,402 @@
+namespace artifacts
+
+// Config-aware item tooltip formatter matching upstream `TooltipHelper.java`
+// (Cosmetic, Broken, Disabled, ability descriptions, When Equipped / When hurt /
+// Attacks inflict / Per food point restored, and cooldown lines).
+
+priv const COL_GRAY: u32 = 0xAAAAAAFFu32
+priv const COL_BLUE: u32 = 0x5555FFFFu32
+priv const COL_RED: u32 = 0xFF5555FFu32
+
+priv fn add_gray(text: str) needs { marrow.Ui } {
+    let _ = marrow.Ui.tooltip_add_line(text, COL_GRAY, 0u8)
+}
+
+priv fn add_blue(text: str) needs { marrow.Ui } {
+    let _ = marrow.Ui.tooltip_add_line(text, COL_BLUE, 0u8)
+}
+
+priv fn add_red(text: str) needs { marrow.Ui } {
+    let _ = marrow.Ui.tooltip_add_line(text, COL_RED, 0u8)
+}
+
+priv fn add_blank() needs { marrow.Ui } {
+    let _ = marrow.Ui.tooltip_add_line("", 0u32, 0u8)
+}
+
+/// Formats a fraction `0.40` as rounded integer percent `40`.
+@budget(max_heap_allocs: 0)
+pub fn fmt_pct_i32(v: f64) -> i32 {
+    let s: f64 = if v < 0.0f64 { v * 100.0f64 - 0.5f64 } else { v * 100.0f64 + 0.5f64 }
+    s.to_i32()
+}
+
+/// Formats seconds as `M:SS` matching vanilla `StringUtil.formatTickDuration`.
+pub fn fmt_duration_sec(sec: i32) -> str {
+    let s: i32 = if sec < 0i32 { 0i32 } else { sec }
+    let m: i32 = s / 60i32
+    let r: i32 = s % 60i32
+    if r < 10i32 { "$m:0$r" } else { "$m:$r" }
+}
+
+priv fn fmt_roman(lvl: i32) -> str {
+    match lvl {
+        1i32 => "",
+        2i32 => " II",
+        3i32 => " III",
+        4i32 => " IV",
+        5i32 => " V",
+        _ => " $lvl",
+    }
+}
+
+priv fn fmt_num(v: f64) -> str {
+    let r: f64 = std.f64.floor(v * 100.0f64 + 0.5f64) / 100.0f64
+    let whole: i32 = r.to_i32()
+    if std.f64.abs(r - whole.to_f64()) < 0.001f64 { "$whole" } else { "$r" }
+}
+
+priv fn add_attr_pct(v: f64, label: str) needs { marrow.Ui } {
+    if v == 0.0f64 { return }
+    let p: i32 = fmt_pct_i32(v)
+    if p > 0i32 { add_blue("+$p% $label") }
+    else { add_red("$p% $label") }
+}
+
+priv fn add_attr_val(v: f64, label: str) needs { marrow.Ui } {
+    if v == 0.0f64 { return }
+    let s: str = fmt_num(v)
+    if v > 0.0f64 { add_blue("+$s $label") }
+    else { add_red("$s $label") }
+}
+
+priv fn add_cooldown_line(sec: i32) needs { marrow.Ui } {
+    if sec > 0i32 {
+        let d: str = fmt_duration_sec(sec)
+        add_red("+Cooldown ($d)")
+    }
+}
+
+priv fn add_ench_line(lvl: i32, single: str, plural_name: str, suffix: str) needs { marrow.Ui } {
+    if lvl == 1i32 { add_gray(single) }
+    else if lvl > 1i32 { add_gray("Applies $lvl extra levels of $plural_name $suffix") }
+}
+
+/// Emits tooltip lines for artifact `idx` during `HOOK_ITEM_TOOLTIP`.
+pub fn emit_artifact_tooltip(
+    cfg: Config,
+    idx: u8,
+    disabled_toggles: u8,
+    is_broken: bool,
+    has_accessories: bool,
+) needs { marrow.Ui } {
+    if !cfg.client.show_tooltips || idx == IT_MIMIC_SPAWN_EGG || idx.to_u64() >= ITEM_COUNT {
+        return
+    }
+    if item_is_wearable(idx) && !has_accessories {
+        let _ = marrow.Ui.tooltip_add_line("Install Accessories to use this item", COL_RED, marrow.TOOLTIP_STYLE_BOLD)
+    } else if is_item_cosmetic(cfg, idx) {
+        let _ = marrow.Ui.tooltip_add_line("Cosmetic", COL_GRAY, marrow.TOOLTIP_STYLE_ITALIC)
+    } else if is_broken {
+        add_red("Broken")
+    } else {
+        let tid: u8 = item_toggle_id(idx)
+        if tid < TOGGLE_COUNT && (disabled_toggles & (1u8 << tid)) != 0u8 {
+            add_red("Disabled")
+        }
+    }
+
+    let it: ItemsConfig = cfg.items
+    if idx == IT_UMBRELLA {
+        if it.umbrella_is_glider { add_gray("Slows your fall when held") }
+        if it.umbrella_is_shield { add_gray("Can be used as a shield") }
+    } else if idx == IT_EVERLASTING_BEEF {
+        if it.beef_enabled { add_gray("Not consumed when eaten") }
+    } else if idx == IT_ETERNAL_STEAK {
+        if it.steak_enabled { add_gray("Not consumed when eaten") }
+    } else if idx == IT_PLASTIC_DRINKING_HAT || idx == IT_NOVELTY_DRINKING_HAT {
+        if idx == IT_NOVELTY_DRINKING_HAT {
+            add_gray("'Hey! I'm #1, and I let gravity do my drinking!'")
+        }
+        let ds: f64 = if idx == IT_PLASTIC_DRINKING_HAT { it.plastic_drink_speed } else { it.novelty_drink_speed }
+        let es: f64 = if idx == IT_PLASTIC_DRINKING_HAT { it.plastic_eat_speed } else { it.novelty_eat_speed }
+        if ds > 0.0f64 { add_gray("Decreases the time it takes to drink items") }
+        if es > 0.0f64 { add_gray("Decreases the time it takes to eat items") }
+        if ds != 0.0f64 || es != 0.0f64 {
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(ds, "Drinking Speed")
+            add_attr_pct(es, "Eating Speed")
+        }
+    } else if idx == IT_SNORKEL {
+        if it.snorkel_duration > 0i32 {
+            if it.snorkel_infinite { add_gray("Allows the wearer to breathe underwater") }
+            else { add_gray("Allows the wearer to breathe underwater for a limited amount of time") }
+            add_blank()
+            add_gray("When Equipped:")
+            if it.snorkel_infinite { add_blue("+Water Breathing") }
+            else { let d: str = fmt_duration_sec(it.snorkel_duration); add_blue("+Water Breathing ($d)") }
+        }
+    } else if idx == IT_NIGHT_VISION_GOGGLES {
+        if it.nvg_strength > 0.0f64 {
+            if it.nvg_strength < 0.5f64 { add_gray("Allows the wearer to see in the dark slightly") }
+            else { add_gray("Allows the wearer to see in the dark") }
+        }
+    } else if idx == IT_VILLAGER_HAT {
+        if it.villager_reputation > 0.0f64 {
+            add_gray("Decreases the trading prices of villagers")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.villager_reputation, "Villager Reputation")
+        }
+    } else if idx == IT_SUPERSTITIOUS_HAT {
+        add_ench_line(it.superstitious_looting, "Applies an extra level of looting to killed entities", "looting", "to killed entities")
+    } else if idx == IT_COWBOY_HAT {
+        if it.cowboy_mount_speed != 0.0f64 {
+            add_gray("Increases the speed of ridden mounts")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.cowboy_mount_speed, "Mount Speed")
+        }
+    } else if idx == IT_ANGLERS_HAT {
+        add_ench_line(it.anglers_luck, "Applies an extra level of Luck of the Sea when fishing", "Luck of the Sea", "when fishing")
+        add_ench_line(it.anglers_lure, "Applies an extra level of Lure when fishing", "Lure", "when fishing")
+    } else if idx == IT_LUCKY_SCARF {
+        add_ench_line(it.lucky_scarf_fortune, "Applies an extra level of fortune to mined blocks", "fortune", "to mined blocks")
+    } else if idx == IT_SCARF_OF_INVISIBILITY {
+        if it.scarf_invis_enabled { add_gray("Turns the wearer invisible") }
+    } else if idx == IT_CROSS_NECKLACE {
+        if it.cross_invuln_ticks > 0.0f64 {
+            add_gray("Increases the length of invincibility after taking damage")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.cross_invuln_ticks, "Invincibility Ticks")
+            add_cooldown_line(it.cross_cooldown)
+        }
+    } else if idx == IT_PANIC_NECKLACE {
+        if it.panic_speed_level > 0i32 && it.panic_speed_duration > 0i32 {
+            add_gray("Increases the wearer's movement speed after taking damage")
+            add_blank()
+            add_gray("When hurt:")
+            let r: str = fmt_roman(it.panic_speed_level)
+            let d: str = fmt_duration_sec(it.panic_speed_duration)
+            add_blue("+Speed$r ($d)")
+            add_cooldown_line(it.panic_cooldown)
+        }
+    } else if idx == IT_SHOCK_PENDANT {
+        if it.shock_chance >= 1.0f64 { add_gray("Attacking entities are struck by lightning") }
+        else if it.shock_chance > 0.0f64 { let p: i32 = fmt_pct_i32(it.shock_chance); add_gray("Has a $p% chance to strike attackers with lightning") }
+        if it.shock_cancel_lightning { add_gray("Grants protection against lightning strikes") }
+    } else if idx == IT_FLAME_PENDANT {
+        if it.flame_duration > 0i32 && it.flame_chance > 0.0f64 {
+            if it.flame_chance >= 1.0f64 { add_gray("Attacking entities are lit on fire") }
+            else { let p: i32 = fmt_pct_i32(it.flame_chance); add_gray("Has a $p% chance to light attackers on fire") }
+            if it.flame_grant_fire_res { add_gray("Grants fire resistance after lighting an attacker on fire") }
+        }
+    } else if idx == IT_THORN_PENDANT {
+        if it.thorn_max_damage > 0i32 && it.thorn_chance > 0.0f64 {
+            if it.thorn_chance >= 1.0f64 { add_gray("Attacking entities are damaged as well") }
+            else { let p: i32 = fmt_pct_i32(it.thorn_chance); add_gray("Has a $p% chance to damage attackers") }
+        }
+    } else if idx == IT_CHARM_OF_SINKING {
+        if it.sinking_enabled {
+            add_gray("Allows the wearer to move freely in water")
+            if it.sinking_oxygen_bonus > 0.0f64 {
+                add_gray("Increases the time the wearer can stay underwater")
+                add_blank()
+                add_gray("When Equipped:")
+                add_attr_val(it.sinking_oxygen_bonus, "Oxygen Bonus")
+            }
+        }
+    } else if idx == IT_CHARM_OF_SHRINKING {
+        if it.shrinking_scale != 0.0f64 {
+            add_gray("Shrinks the wearer")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.shrinking_scale, "Scale")
+        }
+    } else if idx == IT_CLOUD_IN_A_BOTTLE {
+        if it.cloud_enabled { add_gray("Allows the wearer to double jump") }
+        if it.cloud_safe_fall > 0.0f64 {
+            add_gray("Increases the wearer's maximum safe fall distance")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.cloud_safe_fall, "Safe Fall Distance")
+        }
+    } else if idx == IT_OBSIDIAN_SKULL {
+        if it.obsidian_duration > 0i32 {
+            add_gray("Applies a temporary fire resistance effect after taking fire damage")
+            add_blank()
+            add_gray("When hurt by Fire:")
+            let d: str = fmt_duration_sec(it.obsidian_duration)
+            add_blue("+Fire Resistance ($d)")
+            add_cooldown_line(it.obsidian_cooldown)
+        }
+    } else if idx == IT_ANTIDOTE_VESSEL {
+        if it.antidote_enabled { add_gray("Greatly reduces the duration of negative effects") }
+    } else if idx == IT_UNIVERSAL_ATTRACTOR {
+        if it.attractor_level > 0i32 {
+            add_gray("Attracts nearby items")
+            add_blank()
+            add_gray("When Equipped:")
+            let r: str = fmt_roman(it.attractor_level)
+            add_blue("+Magnetism$r")
+        }
+    } else if idx == IT_CRYSTAL_HEART {
+        if it.crystal_heart_health != 0.0f64 {
+            add_gray("Increases the wearer's maximum health")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.crystal_heart_health, "Max Health")
+        }
+    } else if idx == IT_HELIUM_FLAMINGO {
+        if it.flamingo_flight_duration > 0i32 {
+            add_gray("Allows the wearer to swim in the air for a limited period of time")
+            add_gray("Press Sprint while in the air to start swimming")
+        }
+    } else if idx == IT_CHORUS_TOTEM {
+        if it.chorus_totem_enabled { add_gray("A fatal hit teleports you somewhere else instead") }
+    } else if idx == IT_WARP_DRIVE {
+        if it.warp_enabled {
+            if it.warp_hunger_cost > 0i32 { add_gray("Ender Pearls are not consumed, but cost hunger instead") }
+            else { add_gray("Ender Pearls are not consumed when thrown") }
+        }
+        if it.warp_nullify_damage { add_gray("Ender Pearls deal no damage") }
+    } else if idx == IT_DIGGING_CLAWS {
+        if it.digging_tier != TIER_NONE {
+            let tn: str = tier_name(it.digging_tier)
+            add_gray("Increases the wearer's base mining level to $tn")
+        }
+        if it.digging_speed != 0.0f64 {
+            add_gray("Increases the wearer's mining speed")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.digging_speed, "Block Break Speed")
+        }
+    } else if idx == IT_FERAL_CLAWS {
+        if it.feral_attack_speed != 0.0f64 {
+            add_gray("Increases the wearer's attack speed")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.feral_attack_speed, "Attack Speed")
+        }
+    } else if idx == IT_POWER_GLOVE {
+        if it.power_glove_damage != 0.0f64 {
+            add_gray("Increases damage dealt by the wearer")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.power_glove_damage, "Attack Damage")
+        }
+    } else if idx == IT_FIRE_GAUNTLET {
+        if it.fire_gauntlet_duration > 0.0f64 {
+            add_gray("Causes the wearer's melee attacks to deal fire damage")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.fire_gauntlet_duration, "Attack Burning Duration")
+        }
+    } else if idx == IT_POCKET_PISTON {
+        if it.pocket_piston_knockback != 0.0f64 {
+            add_gray("Increases knockback dealt by the wearer")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_val(it.pocket_piston_knockback, "Attack Knockback")
+        }
+    } else if idx == IT_VAMPIRIC_GLOVE {
+        if it.vampiric_ratio > 0.0f64 && it.vampiric_chance > 0.0f64 && it.vampiric_max_heal > 0i32 {
+            if it.vampiric_chance >= 1.0f64 { add_gray("Causes the wearer's melee attacks to absorb health") }
+            else { let p: i32 = fmt_pct_i32(it.vampiric_chance); add_gray("The wearer's melee attacks have a $p% chance to absorb health") }
+        }
+    } else if idx == IT_GOLDEN_HOOK {
+        if it.golden_hook_xp != 0.0f64 {
+            add_gray("Increases experience dropped by creatures")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.golden_hook_xp, "Entity Experience")
+        }
+    } else if idx == IT_ONION_RING {
+        if it.onion_haste_level > 0i32 && it.onion_duration_per_food > 0i32 {
+            add_gray("Grants a temporary boost to mining speed after eating food")
+            add_blank()
+            add_gray("For every food point restored:")
+            let r: str = fmt_roman(it.onion_haste_level)
+            let d: str = fmt_duration_sec(it.onion_duration_per_food)
+            add_blue("+Haste$r ($d)")
+        }
+    } else if idx == IT_PICKAXE_HEATER {
+        if it.pickaxe_heater_enabled { add_gray("Automatically smelts mined ores") }
+    } else if idx == IT_WITHERED_BRACELET {
+        if it.withered_chance > 0.0f64 && it.withered_level > 0i32 && it.withered_duration > 0i32 {
+            if it.withered_chance >= 1.0f64 { add_gray("Causes the wearer's melee attacks to inflict a wither effect") }
+            else { add_gray("Melee attacks have a chance to inflict a wither effect") }
+            add_blank()
+            add_gray("Attacks inflict:")
+            let r: str = fmt_roman(it.withered_level)
+            let d: str = fmt_duration_sec(it.withered_duration)
+            let p: i32 = fmt_pct_i32(it.withered_chance)
+            add_blue("+Wither$r ($d) ($p%)")
+            add_cooldown_line(it.withered_cooldown)
+        }
+    } else if idx == IT_AQUA_DASHERS {
+        if it.aqua_dashers_enabled { add_gray("Allows the wearer to walk on fluids while sprinting") }
+    } else if idx == IT_BUNNY_HOPPERS {
+        if it.bunny_jump_strength != 0.0f64 { add_gray("Increases the wearer's jump height") }
+        if it.bunny_fall_damage_mult < 0.0f64 { add_gray("Reduces fall damage taken by the wearer") }
+        if it.bunny_safe_fall > 0.0f64 { add_gray("Increases the wearer's maximum safe fall distance") }
+        if it.bunny_jump_strength != 0.0f64 || it.bunny_safe_fall != 0.0f64 || it.bunny_fall_damage_mult != 0.0f64 {
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.bunny_jump_strength, "Jump Strength")
+            add_attr_pct(it.bunny_fall_damage_mult, "Fall Damage Multiplier")
+            add_attr_val(it.bunny_safe_fall, "Safe Fall Distance")
+        }
+    } else if idx == IT_KITTY_SLIPPERS {
+        if it.kitty_repel_creepers { add_gray("Creepers avoid the wearer") }
+        if it.kitty_repel_phantoms { add_gray("Hisses at attacking phantoms") }
+    } else if idx == IT_RUNNING_SHOES {
+        if it.running_speed != 0.0f64 { add_gray("Increases the wearer's movement speed while sprinting") }
+        if it.running_step_height != 0.0f64 { add_gray("Increases the wearer's step height while sprinting") }
+        if it.running_speed != 0.0f64 || it.running_step_height != 0.0f64 {
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.running_speed, "Sprinting Speed")
+            add_attr_val(it.running_step_height, "Sprinting Step Height")
+        }
+    } else if idx == IT_SNOWSHOES {
+        if it.snowshoes_powder_snow { add_gray("Allows the wearer to walk on Powder Snow") }
+        if it.snowshoes_speed != 0.0f64 {
+            add_gray("Increases the wearer's walking speed on snow")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.snowshoes_speed, "Movement Speed on Snow")
+        }
+    } else if idx == IT_STEADFAST_SPIKES {
+        if it.spikes_knockback_res != 0.0f64 { add_gray("Grants immunity to knockback") }
+        if it.spikes_slip_res != 0.0f64 { add_gray("Makes ice less slippery to walk on") }
+        if it.spikes_knockback_res != 0.0f64 || it.spikes_slip_res != 0.0f64 {
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.spikes_knockback_res, "Knockback Resistance")
+            add_attr_pct(it.spikes_slip_res, "Slip Resistance")
+        }
+    } else if idx == IT_FLIPPERS {
+        if it.flippers_swim_speed != 0.0f64 {
+            add_gray("Improves agility in water")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.flippers_swim_speed, "Swim Speed")
+        }
+    } else if idx == IT_ROOTED_BOOTS {
+        if it.rooted_enabled { add_gray("Slowly replenishes hunger while walking on grass") }
+        if it.rooted_grow_plants { add_gray("Plants grow after eating when standing on grass") }
+    } else if idx == IT_STRIDER_SHOES {
+        if it.strider_enabled { add_gray("Allows the wearer to stand on lava while sneaking") }
+        if it.strider_cancel_hot_floor { add_gray("Grants protection against hot floor damage") }
+    } else if idx == IT_WHOOPEE_CUSHION {
+        if it.whoopee_fart_chance > 0.0f64 {
+            add_gray("Increases the wearer's flatulence")
+            add_blank()
+            add_gray("When Equipped:")
+            add_attr_pct(it.whoopee_fart_chance, "Flatulence")
+        }
+    }
+}

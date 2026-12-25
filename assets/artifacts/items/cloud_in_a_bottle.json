@@ -1,0 +1,42 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "cases": [
+      {
+        "when": "belt",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/cloud_in_a_bottle_belt"
+        }
+      },
+      {
+        "when": "charm",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/cloud_in_a_bottle_charm"
+        }
+      },
+      {
+        "when": "cloud",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/cloud_in_a_bottle_cloud"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:condition",
+      "on_false": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/cloud_in_a_bottle"
+      },
+      "on_true": {
+        "type": "minecraft:model",
+        "model": "artifacts:item/cloud_in_a_bottle_broken"
+      },
+      "property": "minecraft:broken"
+    }
+  }
+}

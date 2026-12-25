@@ -1,0 +1,1011 @@
+namespace artifacts
+
+// Server-authoritative player artifact state, attribute modifiers, wearable
+// traits, ticking effects, combat procs, Chorus Totem, Everlasting food,
+// Warp Drive, Cloud in a Bottle, Helium Flamingo state machine, and Magnetism.
+
+/// Per-player server-side runtime state.
+@derive(Copy)
+pub struct PlayerState {
+    /// Live `ServerPlayer` entity ID.
+    pub player_id: u32
+    /// Player UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Player UUID low 64 bits.
+    pub uuid_lo: u64
+    /// Bitmask of currently equipped primary artifact items (`item_bit(idx)`).
+    pub equipped_mask: u64
+    /// Bitmask of `TOGGLE_*` abilities disabled by the player.
+    pub disabled_toggles: u8
+    /// `true` when `equipped_mask` should be re-queried from `accessories.api.v1`.
+    pub equip_dirty: bool
+    /// `true` when `S2C_PLAYER_STATE` should be sent to the client.
+    pub sync_dirty: bool
+    /// Previous tick's sneaking flag (for Whoopee Cushion rising edge).
+    pub was_sneaking: bool
+    /// `true` when the player may still execute one Cloud in a Bottle double jump this airborne arc.
+    pub can_double_jump: bool
+    /// Last observed hunger level (`0..=20`) before `completeUsingItem` (for Onion Ring).
+    pub last_food: u32
+    /// Helium Flamingo `SwimData.isSwimFlying`.
+    pub swim_flying: bool
+    /// Helium Flamingo `SwimData.swimFlyingCharge` in `[0.0, 1.0]`.
+    pub swim_charge: f64
+    /// `SwimData.shouldBreakSurfaceTension` (for Aqua-Dashers / Strider Shoes).
+    pub break_surface_tension: bool
+    /// Last applied `entity_set_traits` bitmask.
+    pub applied_traits: u32
+    /// Last applied Fortune bonus.
+    pub applied_fortune: i16
+    /// Last applied Looting bonus.
+    pub applied_looting: i16
+    /// Bitmask of currently active transient attribute modifiers on this player.
+    pub applied_attr_mask: u32
+    /// Last mount entity receiving the Cowboy Hat speed modifier (`ENTITY_NULL` when none).
+    pub buffed_mount: ai.EntityId
+    /// Last applied Cowboy Hat mount speed amount.
+    pub buffed_mount_amt: f64
+    /// Whether `artifacts` currently holds active `night_vision` / `invisibility` / `magnetism` / `water_breathing`.
+    pub active_eff_mask: u8
+    /// Server-authoritative cooldown expiry tick per item (`0` = ready).
+    pub cd_end: [u64; 49]
+    /// Server-authoritative cooldown total duration in ticks per item.
+    pub cd_total: [u32; 49]
+    /// Tick counter when this player was last polled from `accessories.api.v1`.
+    pub last_poll_tick: u64
+    /// Tick when `config` revision was last applied to modifiers.
+    pub applied_cfg_rev: u64
+}
+
+/// Recent player block-break record linking `HOOK_BLOCK_BREAK` to `HOOK_LOOT_MODIFY` for Pickaxe Heater.
+@derive(Copy, Eq)
+pub struct RecentBreak {
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X.
+    pub x: i32
+    /// Block Y.
+    pub y: i32
+    /// Block Z.
+    pub z: i32
+    /// Breaking player entity ID.
+    pub player_id: u32
+    /// Server tick when recorded.
+    pub tick: u64
+}
+
+// Modifier tracking bits inside `PlayerState.applied_attr_mask`.
+priv const AM_MAX_HEALTH: u32 = 1u32 << 0u32
+priv const AM_SCALE: u32 = 1u32 << 1u32
+priv const AM_OXYGEN: u32 = 1u32 << 2u32
+priv const AM_CLOUD_FALL: u32 = 1u32 << 3u32
+priv const AM_BUNNY_JUMP: u32 = 1u32 << 4u32
+priv const AM_BUNNY_FALL_MULT: u32 = 1u32 << 5u32
+priv const AM_BUNNY_SAFE_FALL: u32 = 1u32 << 6u32
+priv const AM_DIG_SPEED: u32 = 1u32 << 7u32
+priv const AM_ATK_SPEED: u32 = 1u32 << 8u32
+priv const AM_ATK_DMG: u32 = 1u32 << 9u32
+priv const AM_ATK_KB: u32 = 1u32 << 10u32
+priv const AM_KB_RES: u32 = 1u32 << 11u32
+priv const AM_SPRINT_SPEED: u32 = 1u32 << 12u32
+priv const AM_SPRINT_STEP: u32 = 1u32 << 13u32
+priv const AM_SNOW_SPEED: u32 = 1u32 << 14u32
+priv const AM_UMBRELLA_GRAV: u32 = 1u32 << 15u32
+
+// Effect tracking bits inside `PlayerState.active_eff_mask`.
+priv const EM_NVG: u8 = 1u8 << 0u8
+priv const EM_INVIS: u8 = 1u8 << 1u8
+priv const EM_MAGNET: u8 = 1u8 << 2u8
+priv const EM_WATER: u8 = 1u8 << 3u8
+
+/// Creates a fresh `PlayerState`.
+@budget(max_heap_allocs: 0)
+pub fn player_state_new(player_id: u32, uuid_hi: u64, uuid_lo: u64) -> PlayerState {
+    PlayerState {
+        player_id
+        uuid_hi
+        uuid_lo
+        equipped_mask: 0u64
+        disabled_toggles: 0u8
+        equip_dirty: true
+        sync_dirty: true
+        was_sneaking: false
+        can_double_jump: true
+        last_food: 20u32
+        swim_flying: false
+        swim_charge: 1.0f64
+        break_surface_tension: false
+        applied_traits: 0u32
+        applied_fortune: 0i16
+        applied_looting: 0i16
+        applied_attr_mask: 0u32
+        buffed_mount: ai.ENTITY_NULL
+        buffed_mount_amt: 0.0f64
+        active_eff_mask: 0u8
+        cd_end: [0u64; 49]
+        cd_total: [0u32; 49]
+        last_poll_tick: 0u64
+        applied_cfg_rev: 0u64
+    }
+}
+
+/// Returns `true` when `idx` is equipped in a primary slot on `ps`.
+@budget(max_heap_allocs: 0)
+pub fn ps_has(ps: PlayerState, idx: u8) -> bool {
+    (ps.equipped_mask & item_bit(idx)) != 0u64
+}
+
+/// Returns `true` when `idx` is toggled off by the player.
+@budget(max_heap_allocs: 0)
+pub fn ps_is_toggled_off(ps: PlayerState, idx: u8) -> bool {
+    let tid: u8 = item_toggle_id(idx)
+    if tid >= TOGGLE_COUNT { return false }
+    (ps.disabled_toggles & (1u8 << tid)) != 0u8
+}
+
+/// Returns `true` when `idx` is on server-authoritative cooldown at `tick`.
+@budget(max_heap_allocs: 0)
+pub fn ps_on_cooldown(ps: PlayerState, idx: u8, tick: u64) -> bool {
+    if idx.to_u64() >= ITEM_COUNT { return false }
+    ps.cd_end[idx.to_u64()] > tick
+}
+
+/// Returns `true` when `idx` is equipped, not toggled off, and not on cooldown at `tick`.
+@budget(max_heap_allocs: 0)
+pub fn ps_active(ps: PlayerState, idx: u8, tick: u64) -> bool {
+    ps_has(ps, idx) && !ps_is_toggled_off(ps, idx) && !ps_on_cooldown(ps, idx, tick)
+}
+
+/// Starts a server-authoritative cooldown on `idx` (and mirrors it to vanilla `ItemCooldowns`).
+pub fn ps_set_cooldown(
+    mut ps: PlayerState,
+    ht: HashTable,
+    idx: u8,
+    tick: u64,
+    ticks: i32,
+) needs { marrow.WorldWrite } {
+    if idx.to_u64() >= ITEM_COUNT || ticks <= 0i32 { return }
+    let tu: u32 = ticks.to_u32()
+    ps.cd_end[idx.to_u64()] = tick + tu.to_u64()
+    ps.cd_total[idx.to_u64()] = tu
+    ps.sync_dirty = true
+    let _ = marrow.WorldWrite.player_set_item_cooldown(ps.player_id, ht.items[idx.to_u64()], ticks)
+}
+
+/// Computes `equipped_mask` from primary (non-cosmetic) `AccEntry` slices.
+@budget(max_heap_allocs: 0)
+pub fn compute_equipped_mask(ht: HashTable, entries: [AccEntry]) -> u64 {
+    let mask: u64 = 0u64
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e: AccEntry = entries[i]
+        if !e.cosmetic && e.count > 0u32 {
+            // Skip indestructible broken items (damage >= max_damage - 1 when max_damage > 0).
+            let broken: bool = e.max_damage > 0u32 && e.damage + 1u32 >= e.max_damage
+            if !broken {
+                let idx: u8 = catalog_find(ht, e.item_hash)
+                if idx != ITEM_NONE && item_is_wearable(idx) {
+                    mask = mask | item_bit(idx)
+                }
+            }
+        }
+        i += 1u64
+    }
+    mask
+}
+
+/// Returns `(vx, vy, vz)` for a Cloud in a Bottle double jump (pure, zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn compute_double_jump_vel(
+    cur_vx: f64,
+    cur_vz: f64,
+    yaw_deg: f32,
+    sprinting: bool,
+    jump_boost_amp: i32,
+    sprint_vy: f64,
+    sprint_vh: f64,
+) -> (f32, f32, f32) {
+    let up: f64 = 0.5f64
+    if jump_boost_amp >= 0i32 {
+        up += 0.1f64 * (jump_boost_amp + 1i32).to_f64()
+    }
+    if sprinting {
+        up = up * (1.0f64 + sprint_vy)
+    }
+    let mult: f64 = if sprinting { sprint_vh } else { 0.0f64 }
+    let rad: f64 = yaw_deg.to_f64() * (3.141592653589793f64 / 180.0f64)
+    let nx: f64 = cur_vx - std.f64.sin(rad) * mult
+    let nz: f64 = cur_vz + std.f64.cos(rad) * mult
+    (nx.to_f32(), up.to_f32(), nz.to_f32())
+}
+
+/// Computes Vampiric Glove heal amount (pure, zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn compute_vampiric_heal(damage: f32, target_hp: f32, ratio: f64, max_heal: i32) -> f32 {
+    if !std.f32.is_finite(damage) || damage <= 0.0f32 || ratio <= 0.0f64 || max_heal <= 0i32 {
+        return 0.0f32
+    }
+    let dealt: f64 = if std.f32.is_finite(target_hp) && target_hp > 0.0f32 && target_hp < damage {
+        target_hp.to_f64()
+    } else {
+        damage.to_f64()
+    }
+    let raw: f64 = dealt * ratio
+    let cap: f64 = max_heal.to_f64()
+    let out: f64 = if raw > cap { cap } else { raw }
+    if out > 0.0f64 { out.to_f32() } else { 0.0f32 }
+}
+
+/// Computes Magnetism pull velocity vector from `item_pos` (center) toward `target_pos` (`player + 0.75Y`).
+@budget(max_heap_allocs: 0)
+pub fn compute_magnet_vel(target: marrow.Vec3d, item_center: marrow.Vec3d) -> (f32, f32, f32) {
+    let dx: f64 = target.x - item_center.x
+    let dy: f64 = target.y - item_center.y
+    let dz: f64 = target.z - item_center.z
+    let len_sq: f64 = dx * dx + dy * dy + dz * dz
+    if len_sq > 1.0f64 {
+        let inv: f64 = 1.0f64 / std.f64.sqrt(len_sq)
+        dx = dx * inv
+        dy = dy * inv
+        dz = dz * inv
+    }
+    (dx.to_f32(), dy.to_f32(), dz.to_f32())
+}
+
+/// Updates `SwimData` charge/depletion/surface-tension for one tick (pure, zero-alloc).
+/// Returns `true` when `swim_flying` just stopped mid-air (play pop sound + apply cooldown).
+@budget(max_heap_allocs: 0)
+pub fn step_swim_data(
+    mut ps: PlayerState,
+    cfg: Config,
+    on_ground: bool,
+    in_water: bool,
+    in_lava: bool,
+    flying: bool,
+    creative: bool,
+    fall_dist: f32,
+    has_flamingo: bool,
+) -> bool {
+    if in_water || in_lava || fall_dist > 6.0f32 {
+        ps.break_surface_tension = true
+    } else if on_ground || flying {
+        ps.break_surface_tension = false
+    }
+    if !has_flamingo || cfg.items.flamingo_flight_duration <= 0i32 {
+        if ps.swim_flying {
+            ps.swim_flying = false
+            ps.sync_dirty = true
+        }
+        return false
+    }
+    let popped: bool = false
+    if ps.swim_flying && (on_ground || flying) {
+        ps.swim_flying = false
+        ps.sync_dirty = true
+    }
+    let depleting: bool = ps.swim_flying && !in_water
+    if depleting && !creative {
+        let max_ticks: f64 = (cfg.items.flamingo_flight_duration * 20i32).to_f64()
+        ps.swim_charge = ps.swim_charge - (1.0f64 / max_ticks)
+        if ps.swim_charge <= 0.0f64 {
+            ps.swim_charge = 0.0f64
+            ps.swim_flying = false
+            popped = !on_ground
+        }
+        ps.sync_dirty = true
+    } else if ps.swim_charge < 1.0f64 {
+        let rec_s: i32 = if cfg.items.flamingo_recharge_duration < 1i32 { 1i32 } else { cfg.items.flamingo_recharge_duration }
+        let rec_ticks: f64 = (rec_s * 20i32).to_f64()
+        ps.swim_charge = ps.swim_charge + (1.0f64 / rec_ticks)
+        if ps.swim_charge > 1.0f64 { ps.swim_charge = 1.0f64 }
+        ps.sync_dirty = true
+    }
+    popped
+}
+
+priv fn sync_attr(
+    mut ps: PlayerState,
+    eid: ai.EntityId,
+    bit: u32,
+    attr_id: str,
+    mod_id: str,
+    want: bool,
+    amount: f64,
+    op: u8,
+    force: bool,
+) needs { marrow.WorldWrite } {
+    let active: bool = want && amount != 0.0f64 && std.f64.is_finite(amount)
+    let had: bool = (ps.applied_attr_mask & bit) != 0u32
+    if active && (!had || force) {
+        let ah: u64 = prim.id_hash_full(attr_id)
+        if marrow.WorldWrite.entity_attr_modifier_set(eid, ah, mod_id, amount, op, false) {
+            ps.applied_attr_mask = ps.applied_attr_mask | bit
+        }
+    } else if !active && had {
+        let ah: u64 = prim.id_hash_full(attr_id)
+        let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, ah, mod_id)
+        ps.applied_attr_mask = ps.applied_attr_mask & (~bit)
+    }
+}
+
+priv fn block_name_matches_snow(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return false }
+    let buf: [u8; 96] = [0u8; 96]
+    let n: i64 = marrow.WorldRead.block_state_name(state, mut buf)
+    if n <= 0i64 || n.to_u64() > 96u64 { return false }
+    let .Ok { value: s } = try std.text.from_utf8_slice(buf[0u64..n.to_u64()]) else { return false }
+    s == "minecraft:snow"
+        || s.starts_with("minecraft:snow[")
+        || s == "minecraft:snow_block"
+        || s == "minecraft:powder_snow"
+}
+
+priv fn block_name_matches_grass(state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 { return false }
+    let buf: [u8; 96] = [0u8; 96]
+    let n: i64 = marrow.WorldRead.block_state_name(state, mut buf)
+    if n <= 0i64 || n.to_u64() > 96u64 { return false }
+    let .Ok { value: s } = try std.text.from_utf8_slice(buf[0u64..n.to_u64()]) else { return false }
+    s == "minecraft:grass_block"
+        || s.starts_with("minecraft:grass_block[")
+        || s == "minecraft:moss_block"
+        || s == "minecraft:moss_carpet"
+        || s == "minecraft:dirt_path"
+        || s == "minecraft:podzol"
+        || s.starts_with("minecraft:podzol[")
+}
+
+priv fn player_holds_item(player_id: u32, item_hash: u64) -> bool needs { marrow.WorldRead } {
+    let sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
+    if sel < 9u32 {
+        let mh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, sel.to_u16())
+        if mh.amount > 0i64 && mh.key.bits == item_hash { return true }
+    }
+    let oh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, 40u16)
+    oh.amount > 0i64 && oh.key.bits == item_hash
+}
+
+priv fn player_effect_amp(player_id: u32, effect_hash: u64) -> i32 needs { marrow.WorldRead } {
+    let buf: [marrow.ActiveEffect; 32] = [marrow.active_effect_empty(); 32]
+    let n: u32 = marrow.WorldRead.player_effects(player_id, mut buf)
+    let lim: u64 = if n.to_u64() < 32u64 { n.to_u64() } else { 32u64 }
+    for i in 0u64..lim {
+        if buf[i].effect_hash == effect_hash {
+            return buf[i].amplifier.to_i32()
+        }
+    }
+    -1i32
+}
+
+/// Attempts a Whoopee Cushion fart roll; returns `true` when it fired.
+pub fn try_fart(
+    ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    dim: i32,
+    pos: marrow.Vec3d,
+    mut rng: Rng,
+) -> bool needs { marrow.WorldWrite } {
+    if !ps_has(ps, IT_WHOOPEE_CUSHION) || cfg.items.whoopee_fart_chance <= 0.0f64 {
+        return false
+    }
+    if rng_f64(mut rng) < cfg.items.whoopee_fart_chance {
+        let pitch: f32 = 0.9f32 + rng_f32(mut rng) * 0.2f32
+        marrow.WorldWrite.play_sound(ht.snd_fart, 0u64, dim, pos, 1.0f32, pitch, wire.SOUND_SRC_PLAYERS)
+        // `GameEvent` `artifacts:fart` (vibration frequency 3) awaits GAP-ART-08.
+        return true
+    }
+    false
+}
+
+/// Applies Onion Ring's post-eating Haste for `food_restored` food points.
+pub fn apply_post_eating_haste(
+    ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    food_restored: i32,
+    tick: u64,
+) needs { marrow.WorldWrite } {
+    if food_restored <= 0i32 || !ps_active(ps, IT_ONION_RING, tick) { return }
+    if cfg.items.onion_haste_level <= 0i32 || cfg.items.onion_duration_per_food <= 0i32 { return }
+    let dur: i32 = cfg.items.onion_duration_per_food * 20i32 * food_restored + 19i32
+    let amp: u8 = (cfg.items.onion_haste_level - 1i32).to_u8()
+    let _ = marrow.WorldWrite.player_effect(ps.player_id.to_u64(), ht.eff_haste, dur, amp, false, true)
+}
+
+/// Pulls nearby `minecraft:item` entities toward `center` (upstream `MagnetismMobEffect`).
+pub fn apply_magnetism_tick(
+    ht: HashTable,
+    dim: i32,
+    entity_pos: marrow.Vec3d,
+    amplifier: i32,
+) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let range_i: i32 = clamp_i32(1i32 + amplifier, 1i32, 10i32)
+    let r: f64 = range_i.to_f64()
+    let target: marrow.Vec3d = marrow.Vec3d { x: entity_pos.x, y: entity_pos.y + 0.75f64, z: entity_pos.z }
+    let mn: marrow.Vec3d = marrow.Vec3d { x: target.x - r, y: target.y - r, z: target.z - r }
+    let mx: marrow.Vec3d = marrow.Vec3d { x: target.x + r, y: target.y + r, z: target.z + r }
+    let buf: [ai.EntityId; 128] = [ai.ENTITY_NULL; 128]
+    let n: u32 = marrow.WorldRead.entity_query_box(dim, mn, mx, mut buf)
+    let lim: u64 = if n.to_u64() < 128u64 { n.to_u64() } else { 128u64 }
+    let pulled: u32 = 0u32
+    for i in 0u64..lim {
+        let eid: ai.EntityId = buf[i]
+        let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
+        if info.type_hash != ht.ent_item || (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 { continue }
+        if pulled > 50u32 { break }
+        let cy: f64 = info.pos.y + (info.bb_max.y - info.bb_min.y) * 0.5f64
+        let ic: marrow.Vec3d = marrow.Vec3d { x: info.pos.x, y: cy, z: info.pos.z }
+        let (vx, vy, vz) = compute_magnet_vel(target, ic)
+        if marrow.WorldWrite.entity_set_velocity(eid, vx, vy, vz) {
+            pulled += 1u32
+        }
+    }
+    pulled
+}
+
+/// Runs one server tick for `ps` (equipment poll, attributes, traits, effects, Rooted Boots, Whoopee Cushion, Umbrella, SwimData).
+pub fn tick_player(
+    mut ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    cfg_rev: u64,
+    tick: u64,
+    mut scratch_entries: Vec<AccEntry>,
+    mut rng: Rng,
+) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let pid: u32 = ps.player_id
+    if ps.uuid_hi == 0u64 && ps.uuid_lo == 0u64 {
+        if marrow.WorldRead.player_uuid(pid) is .Some((hi, lo)) {
+            ps.uuid_hi = hi
+            ps.uuid_lo = lo
+            ps.equip_dirty = true
+        }
+    }
+    if ps.equip_dirty || tick >= ps.last_poll_tick + 10u64 {
+        ps.last_poll_tick = tick
+        ps.equip_dirty = false
+        if acc_query_equipped(ht.svc_accessories, ps.uuid_hi, ps.uuid_lo, false, mut scratch_entries) {
+            let next_mask: u64 = compute_equipped_mask(ht, scratch_entries.view_of())
+            if next_mask != ps.equipped_mask {
+                ps.equipped_mask = next_mask
+                ps.sync_dirty = true
+            }
+        }
+    }
+
+    let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { return }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let pos: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+    let eid: ai.EntityId = live_entity_id(pid)
+    let force_cfg: bool = ps.applied_cfg_rev != cfg_rev
+    ps.applied_cfg_rev = cfg_rev
+
+    let on_ground: bool = (pv.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32
+    let in_water: bool = (pv.flags & marrow.PLAYER_FLAG_IN_WATER) != 0u32
+    let in_lava: bool = (pv.flags & marrow.PLAYER_FLAG_IN_LAVA) != 0u32
+    let sneaking: bool = (pv.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+    let sprinting: bool = (pv.flags & marrow.PLAYER_FLAG_SPRINTING) != 0u32
+    let flying: bool = (pv.flags & marrow.PLAYER_FLAG_FLYING) != 0u32
+    let creative: bool = pv.game_mode == marrow.GAME_MODE_CREATIVE
+
+    // Reset Cloud in a Bottle double-jump charge on ground.
+    if on_ground && (!in_water || ps_active(ps, IT_CHARM_OF_SINKING, tick)) {
+        ps.can_double_jump = true
+    }
+
+    // Whoopee Cushion rising-edge sneak fart.
+    if sneaking && !ps.was_sneaking {
+        let _ = try_fart(ps, ht, cfg, dim, pos, mut rng)
+    }
+    ps.was_sneaking = sneaking
+
+    // 1. Static wearable AttributeInstance modifiers.
+    sync_attr(mut ps, eid, AM_MAX_HEALTH, "minecraft:max_health", "artifacts:crystal_heart",
+        ps_active(ps, IT_CRYSTAL_HEART, tick), cfg.items.crystal_heart_health, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    sync_attr(mut ps, eid, AM_SCALE, "minecraft:scale", "artifacts:charm_of_shrinking",
+        ps_active(ps, IT_CHARM_OF_SHRINKING, tick), cfg.items.shrinking_scale, marrow.ATTR_OP_ADD_MULTIPLIED_TOTAL, force_cfg)
+    sync_attr(mut ps, eid, AM_OXYGEN, "minecraft:oxygen_bonus", "artifacts:charm_of_sinking",
+        ps_active(ps, IT_CHARM_OF_SINKING, tick) && cfg.items.sinking_enabled, cfg.items.sinking_oxygen_bonus, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    sync_attr(mut ps, eid, AM_CLOUD_FALL, "minecraft:safe_fall_distance", "artifacts:cloud_in_a_bottle",
+        ps_active(ps, IT_CLOUD_IN_A_BOTTLE, tick), cfg.items.cloud_safe_fall, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    let has_bunny: bool = ps_active(ps, IT_BUNNY_HOPPERS, tick)
+    sync_attr(mut ps, eid, AM_BUNNY_JUMP, "minecraft:jump_strength", "artifacts:bunny_hoppers_jump",
+        has_bunny, cfg.items.bunny_jump_strength, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+    sync_attr(mut ps, eid, AM_BUNNY_FALL_MULT, "minecraft:fall_damage_multiplier", "artifacts:bunny_hoppers_fall_mult",
+        has_bunny, cfg.items.bunny_fall_damage_mult, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+    sync_attr(mut ps, eid, AM_BUNNY_SAFE_FALL, "minecraft:safe_fall_distance", "artifacts:bunny_hoppers_safe_fall",
+        has_bunny, cfg.items.bunny_safe_fall, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    sync_attr(mut ps, eid, AM_DIG_SPEED, "minecraft:block_break_speed", "artifacts:digging_claws",
+        ps_active(ps, IT_DIGGING_CLAWS, tick), cfg.items.digging_speed, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+    sync_attr(mut ps, eid, AM_ATK_SPEED, "minecraft:attack_speed", "artifacts:feral_claws",
+        ps_active(ps, IT_FERAL_CLAWS, tick), cfg.items.feral_attack_speed, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+    sync_attr(mut ps, eid, AM_ATK_DMG, "minecraft:attack_damage", "artifacts:power_glove",
+        ps_active(ps, IT_POWER_GLOVE, tick), cfg.items.power_glove_damage, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    sync_attr(mut ps, eid, AM_ATK_KB, "minecraft:attack_knockback", "artifacts:pocket_piston",
+        ps_active(ps, IT_POCKET_PISTON, tick), cfg.items.pocket_piston_knockback, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+    sync_attr(mut ps, eid, AM_KB_RES, "minecraft:knockback_resistance", "artifacts:steadfast_spikes",
+        ps_active(ps, IT_STEADFAST_SPIKES, tick), cfg.items.spikes_knockback_res, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+
+    // 2. Dynamic AttributeInstance modifiers (Running Shoes, Snowshoes, Cowboy Hat, Umbrella).
+    let run_on: bool = sprinting && ps_active(ps, IT_RUNNING_SHOES, tick)
+    sync_attr(mut ps, eid, AM_SPRINT_SPEED, "minecraft:movement_speed", "artifacts:sprinting_speed",
+        run_on, cfg.items.running_speed, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+    sync_attr(mut ps, eid, AM_SPRINT_STEP, "minecraft:step_height", "artifacts:sprinting_step_height",
+        run_on, cfg.items.running_step_height, marrow.ATTR_OP_ADD_VALUE, force_cfg)
+
+    let bx: i32 = floor_i32(pos.x)
+    let by: i32 = floor_i32(pos.y)
+    let bz: i32 = floor_i32(pos.z)
+    let below_y: i32 = floor_i32(pos.y - 0.5001f64)
+    let on_snow: bool = if on_ground && ps_active(ps, IT_SNOWSHOES, tick) && cfg.items.snowshoes_speed != 0.0f64 {
+        block_name_matches_snow(marrow.WorldRead.get_block(dim, bx, by, bz))
+            || block_name_matches_snow(marrow.WorldRead.get_block(dim, bx, below_y, bz))
+    } else {
+        false
+    }
+    sync_attr(mut ps, eid, AM_SNOW_SPEED, "minecraft:movement_speed", "artifacts:movement_speed_on_snow",
+        on_snow, cfg.items.snowshoes_speed, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, force_cfg)
+
+    // Cowboy Hat: buff ridden vehicle's movement_speed; remove on dismount or unequip.
+    let want_mount: ai.EntityId = if ps_active(ps, IT_COWBOY_HAT, tick) && cfg.items.cowboy_mount_speed != 0.0f64 {
+        pv.vehicle
+    } else {
+        ai.ENTITY_NULL
+    }
+    if ps.buffed_mount.bits != want_mount.bits || (want_mount.bits != 0u64 && ps.buffed_mount_amt != cfg.items.cowboy_mount_speed) {
+        let spd_h: u64 = prim.id_hash_full("minecraft:movement_speed")
+        if ps.buffed_mount.bits != 0u64 {
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(ps.buffed_mount, spd_h, "artifacts:mount_speed")
+            ps.buffed_mount = ai.ENTITY_NULL
+            ps.buffed_mount_amt = 0.0f64
+        }
+        if want_mount.bits != 0u64 {
+            if marrow.WorldWrite.entity_attr_modifier_set(want_mount, spd_h, "artifacts:mount_speed", cfg.items.cowboy_mount_speed, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, false) {
+                ps.buffed_mount = want_mount
+                ps.buffed_mount_amt = cfg.items.cowboy_mount_speed
+            }
+        }
+    }
+
+    // Umbrella slow-fall glider (`gravity * (1 - 0.875)` + reset fall distance).
+    let umbrella_glide: bool = cfg.items.umbrella_is_glider
+        && !on_ground
+        && pv.vy < 0.0f64
+        && (!in_water || ps_active(ps, IT_CHARM_OF_SINKING, tick))
+        && player_holds_item(pid, ht.items[IT_UMBRELLA.to_u64()])
+        && player_effect_amp(pid, ht.eff_slow_falling) < 0i32
+    sync_attr(mut ps, eid, AM_UMBRELLA_GRAV, "minecraft:gravity", "artifacts:umbrella_gravity",
+        umbrella_glide, -0.875f64, marrow.ATTR_OP_ADD_MULTIPLIED_TOTAL, false)
+    if umbrella_glide {
+        let _ = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
+
+    // 3. Retained wearable traits (Piglin-safe, Powder Snow walk, Fortune, Looting).
+    let want_traits: u32 = 0u32
+    if ps_has(ps, IT_CROSS_NECKLACE) || ps_has(ps, IT_ANTIDOTE_VESSEL) || ps_has(ps, IT_UNIVERSAL_ATTRACTOR) || ps_has(ps, IT_GOLDEN_HOOK) {
+        want_traits = want_traits | marrow.TRAIT_PIGLIN_SAFE
+    }
+    if ps_active(ps, IT_SNOWSHOES, tick) && cfg.items.snowshoes_powder_snow {
+        want_traits = want_traits | marrow.TRAIT_WALK_ON_SNOW
+    }
+    let want_fort: i16 = if ps_active(ps, IT_LUCKY_SCARF, tick) { cfg.items.lucky_scarf_fortune.to_i16() } else { 0i16 }
+    let want_loot: i16 = if ps_active(ps, IT_SUPERSTITIOUS_HAT, tick) { cfg.items.superstitious_looting.to_i16() } else { 0i16 }
+    if want_traits != ps.applied_traits || want_fort != ps.applied_fortune || want_loot != ps.applied_looting || force_cfg {
+        let clr: u32 = (marrow.TRAIT_PIGLIN_SAFE | marrow.TRAIT_WALK_ON_SNOW) & (~want_traits)
+        if marrow.WorldWrite.entity_set_traits(eid, want_traits, clr, want_fort, want_loot) {
+            ps.applied_traits = want_traits
+            ps.applied_fortune = want_fort
+            ps.applied_looting = want_loot
+        }
+    }
+
+    // 4. Ticking mob effects (refreshed every 10 ticks, cleared promptly on unequip/toggle-off).
+    let want_nvg: bool = ps_active(ps, IT_NIGHT_VISION_GOGGLES, tick) && cfg.items.nvg_strength > 0.0f64
+    let want_invis: bool = ps_active(ps, IT_SCARF_OF_INVISIBILITY, tick) && cfg.items.scarf_invis_enabled
+    let want_mag: bool = ps_active(ps, IT_UNIVERSAL_ATTRACTOR, tick) && cfg.items.attractor_level > 0i32
+    let want_snork: bool = ps_active(ps, IT_SNORKEL, tick) && cfg.items.snorkel_duration > 0i32
+    let refresh: bool = (tick % 10u64) == 0u64
+
+    if want_nvg && (refresh || (ps.active_eff_mask & EM_NVG) == 0u8) {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_night_vision, 219i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask | EM_NVG
+    } else if !want_nvg && (ps.active_eff_mask & EM_NVG) != 0u8 {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_night_vision, 0i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask & (~EM_NVG)
+    }
+
+    if want_invis && (refresh || (ps.active_eff_mask & EM_INVIS) == 0u8) {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_invisibility, 219i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask | EM_INVIS
+    } else if !want_invis && (ps.active_eff_mask & EM_INVIS) != 0u8 {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_invisibility, 0i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask & (~EM_INVIS)
+    }
+
+    if want_mag && (refresh || (ps.active_eff_mask & EM_MAGNET) == 0u8) {
+        let amp: u8 = (cfg.items.attractor_level - 1i32).to_u8()
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_magnetism, 219i32, amp, false, false)
+        ps.active_eff_mask = ps.active_eff_mask | EM_MAGNET
+    } else if !want_mag && (ps.active_eff_mask & EM_MAGNET) != 0u8 {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_magnetism, 0i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask & (~EM_MAGNET)
+    }
+
+    if want_snork {
+        let eye_in_water: bool = (pv.flags & marrow.PLAYER_FLAG_UNDER_WATER) != 0u32
+        if (cfg.items.snorkel_infinite || !eye_in_water) && (refresh || (ps.active_eff_mask & EM_WATER) == 0u8) {
+            let dur: i32 = cfg.items.snorkel_duration * 20i32 + 19i32
+            let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_water_breathing, dur, 0u8, false, false)
+            ps.active_eff_mask = ps.active_eff_mask | EM_WATER
+        }
+    } else if (ps.active_eff_mask & EM_WATER) != 0u8 {
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_water_breathing, 0i32, 0u8, false, false)
+        ps.active_eff_mask = ps.active_eff_mask & (~EM_WATER)
+    }
+
+    // 5. Antidote Vessel: cap duration of `#artifacts:antidote_vessel_cancellable` effects.
+    if ps_active(ps, IT_ANTIDOTE_VESSEL, tick) && cfg.items.antidote_enabled {
+        let max_dur: i32 = cfg.items.antidote_max_duration * 20i32
+        let ebuf: [marrow.ActiveEffect; 32] = [marrow.active_effect_empty(); 32]
+        let en: u32 = marrow.WorldRead.player_effects(pid, mut ebuf)
+        let elim: u64 = if en.to_u64() < 32u64 { en.to_u64() } else { 32u64 }
+        let cured: bool = false
+        for ei in 0u64..elim {
+            let ef: marrow.ActiveEffect = ebuf[ei]
+            if ef.duration_ticks > max_dur && is_antidote_cancellable(ht, ef.effect_hash) {
+                let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ef.effect_hash, 0i32, 0u8, false, true)
+                if max_dur > 0i32 {
+                    let amp: u8 = if ef.amplifier > 255u32 { 255u8 } else { ef.amplifier.to_u8() }
+                    let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ef.effect_hash, max_dur, amp, false, true)
+                }
+                cured = true
+            }
+        }
+        if cured {
+            ps_set_cooldown(mut ps, ht, IT_ANTIDOTE_VESSEL, tick, 40i32)
+        }
+    }
+
+    // 6. Rooted Boots: replenish 1 food + 0.5 sat modifier (= 1.0 sat) every `rooted_duration` seconds on grass.
+    if ps_active(ps, IT_ROOTED_BOOTS, tick) && cfg.items.rooted_enabled && on_ground && pv.food < 20u32 {
+        let interval: u64 = (if cfg.items.rooted_duration < 1i32 { 1i32 } else { cfg.items.rooted_duration } * 20i32).to_u64()
+        if tick > 0u64 && (tick % interval) == 0u64 {
+            let on_st: u32 = marrow.WorldRead.get_block(dim, bx, floor_i32(pos.y - 0.2f64), bz)
+            if block_name_matches_grass(on_st) {
+                let mask: u8 = marrow.FOOD_MASK_FOOD | marrow.FOOD_MASK_SATURATION | marrow.FOOD_MASK_ADD
+                let _ = marrow.WorldWrite.player_set_food(pid, 1i32, 1.0f32, 0.0f32, mask)
+                apply_post_eating_haste(ps, ht, cfg, 1i32, tick)
+                let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
+                let pkt: [u8; 18] = encode_s2c_play_sound(ht.snd_eat, 0.5f32, pitch)
+                let _ = marrow.Net.send_player(pid, ht.net_channel, pkt)
+            }
+        }
+    }
+
+    // 7. Helium Flamingo `SwimData` charge/deplete/recharge state machine.
+    let fall_d: f32 = marrow.WorldRead.player_fall_distance(pid)
+    let has_flam: bool = ps_has(ps, IT_HELIUM_FLAMINGO)
+    if step_swim_data(mut ps, cfg, on_ground, in_water, in_lava, flying, creative, fall_d, has_flam) {
+        marrow.WorldWrite.play_sound(ht.snd_pop, 0u64, dim, pos, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+        let cd: i32 = if cfg.items.flamingo_cooldown * 20i32 < 5i32 { 5i32 } else { cfg.items.flamingo_cooldown * 20i32 }
+        ps_set_cooldown(mut ps, ht, IT_HELIUM_FLAMINGO, tick, cd)
+    }
+
+    // Track last food level for Onion Ring (updated at end of tick).
+    ps.last_food = pv.food
+
+    // 8. Sync `S2C_PLAYER_STATE` when dirty (or every 5 ticks while any cooldown is active).
+    let has_cd: bool = false
+    for ci in 0u64..ITEM_COUNT {
+        if ps.cd_end[ci] > tick { has_cd = true; break }
+    }
+    if ps.sync_dirty || (has_cd && (tick % 5u64) == 0u64) {
+        ps.sync_dirty = false
+        send_player_state_s2c(ps, ht, tick)
+    }
+}
+
+/// Sends `S2C_PLAYER_STATE` for `ps`.
+pub fn send_player_state_s2c(ps: PlayerState, ht: HashTable, tick: u64) needs { marrow.Net } {
+    let cds: Vec<SyncCooldown> = []
+    for i in 0u64..ITEM_COUNT {
+        if ps.cd_end[i] > tick && ps.cd_total[i] > 0u32 && cds.len() < MAX_SYNC_COOLDOWNS {
+            let rem_u64: u64 = ps.cd_end[i] - tick
+            let rem: u32 = if rem_u64 > ps.cd_total[i].to_u64() { ps.cd_total[i] } else { rem_u64.to_u32() }
+            cds.push(SyncCooldown { item_idx: i.to_u8(), rem_ticks: rem, total_ticks: ps.cd_total[i] })
+        }
+    }
+    let pm: u16 = clamp_i32(std.f64.floor(ps.swim_charge * 1000.0f64 + 0.5f64).to_i32(), 0i32, 1000i32).to_u16()
+    let pkt: Vec<u8> = encode_s2c_player_state(ps.disabled_toggles, ps.swim_flying, pm, ps.equipped_mask, cds.view_of())
+    let _ = marrow.Net.send_player(ps.player_id, ht.net_channel, pkt.view_of())
+}
+
+/// Executes a server-authoritative Cloud in a Bottle double jump. Returns `true` if accepted.
+pub fn handle_double_jump(
+    mut ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    tick: u64,
+    mut rng: Rng,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !cfg.items.cloud_enabled || !ps_active(ps, IT_CLOUD_IN_A_BOTTLE, tick) { return false }
+    if !ps.can_double_jump { return false }
+    let pid: u32 = ps.player_id
+    let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { return false }
+    if (pv.flags & (marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_FLYING | marrow.PLAYER_FLAG_DEAD)) != 0u32 {
+        return false
+    }
+    if pv.game_mode == marrow.GAME_MODE_SPECTATOR { return false }
+    ps.can_double_jump = false
+
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let (pos, yaw, _pitch) = marrow.WorldRead.player_pose(pid) ?? (marrow.WorldRead.player_pos(pid), 0.0f32, 0.0f32)
+    let fall_d: f32 = marrow.WorldRead.player_fall_distance(pid)
+    if fall_d > 3.0f32 && cfg.items.cloud_fall_damage_mult > 0.0f64 {
+        let dmg: f32 = ((fall_d - 3.0f32).to_f64() * cfg.items.cloud_fall_damage_mult).to_f32()
+        if dmg > 0.0f32 {
+            let _ = marrow.WorldWrite.apply_damage(live_entity_id(pid), ht.dmg_fall, dmg, ai.ENTITY_NULL)
+        }
+    }
+
+    let sprinting: bool = (pv.flags & marrow.PLAYER_FLAG_SPRINTING) != 0u32
+    let jb_amp: i32 = player_effect_amp(pid, ht.eff_jump_boost)
+    let (vx, vy, vz) = compute_double_jump_vel(pv.vx, pv.vz, yaw, sprinting, jb_amp, cfg.items.cloud_sprint_vy, cfg.items.cloud_sprint_vh)
+    let _ = marrow.WorldWrite.player_set_move(
+        pid,
+        marrow.MOVE_SET_THRUST | marrow.MOVE_NO_FALL_DAMAGE,
+        0.0f32, 0.0f32, 0.0f32,
+        vx, vy, vz,
+    )
+    let _ = marrow.WorldWrite.player_award_stat(pid, marrow.STAT_CUSTOM, ht.stat_jump, 1i32)
+    let _ = marrow.WorldWrite.player_add_exhaustion(pid, if sprinting { 0.2f32 } else { 0.05f32 })
+    if !try_fart(ps, ht, cfg, dim, pos, mut rng) {
+        let pitch: f32 = 0.9f32 + rng_f32(mut rng) * 0.2f32
+        marrow.WorldWrite.play_sound(ht.snd_wool_fall, 0u64, dim, pos, 1.0f32, pitch, wire.SOUND_SRC_PLAYERS)
+    }
+    true
+}
+
+/// Handles `EV_FLAG_ITEM_FINISH_USE` for Everlasting Beef, Eternal Steak, Onion Ring, and Rooted Boots.
+pub fn handle_item_finish_use(
+    mut ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    ev: marrow.EventContext,
+    tick: u64,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pid: u32 = ev.player_id
+    let idx: u8 = catalog_find(ht, ev.item_hash)
+
+    // 1. Everlasting Beef / Eternal Steak: restore the exact single item (never consumed, zero dupe).
+    if (idx == IT_EVERLASTING_BEEF && cfg.items.beef_enabled) || (idx == IT_ETERNAL_STEAK && cfg.items.steak_enabled) {
+        let slot: u16 = if ev.hand == 1u8 {
+            40u16
+        } else {
+            let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+            if sel < 9u32 { sel.to_u16() } else { 0u16 }
+        }
+        let cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot)
+        let meta: u32 = if ev.meta_id == marrow.META_ID_INVALID { 0u32 } else { ev.meta_id }
+        // Only restore when the slot is empty (consumed in survival) or still holds this exact item (count 1).
+        if cur.amount <= 0i64 || cur.key.bits == ev.item_hash {
+            let restored: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(ev.item_hash)
+                amount: 1i64
+                aux_val: meta.to_u64()
+            }
+            let _ = marrow.WorldWrite.set_player_slot(pid, slot, restored)
+        }
+        let cd_s: i32 = if idx == IT_EVERLASTING_BEEF { cfg.items.beef_cooldown } else { cfg.items.steak_cooldown }
+        if cd_s > 0i32 {
+            ps_set_cooldown(mut ps, ht, idx, tick, cd_s * 20i32)
+        }
+    }
+
+    // 2. Onion Ring (post-eating Haste) & Rooted Boots (bonemeal grass beneath feet).
+    let meta_q: u32 = if ev.meta_id == marrow.META_ID_INVALID { 0u32 } else { ev.meta_id }
+    if marrow.WorldRead.item_food(ev.item_hash, meta_q) is .Some(fi) {
+        if (fi.flags & marrow.FOOD_FLAG_HAS_FOOD) != 0u32 && fi.nutrition > 0i32 {
+            let missing: i32 = 20i32 - clamp_i32(ps.last_food.to_i32(), 0i32, 20i32)
+            let restored: i32 = if fi.nutrition < missing { fi.nutrition } else { missing }
+            apply_post_eating_haste(ps, ht, cfg, restored, tick)
+
+            if ps_active(ps, IT_ROOTED_BOOTS, tick)
+                && cfg.items.rooted_grow_plants
+                && (fi.flags & marrow.FOOD_FLAG_CAN_ALWAYS_EAT) == 0u32
+            {
+                if marrow.WorldRead.player_vitals(pid) is .Some(pv) {
+                    if (pv.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32 {
+                        let pos: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+                        let bx: i32 = floor_i32(pos.x)
+                        let by: i32 = floor_i32(pos.y - 0.2f64)
+                        let bz: i32 = floor_i32(pos.z)
+                        if block_name_matches_grass(marrow.WorldRead.get_block(ev.dim, bx, by, bz)) {
+                            let _ = marrow.WorldWrite.apply_bonemeal(ev.dim, bx, by, bz)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Formats a `u64` pair UUID as Minecraft's `[I;a,b,c,d]` SNBT int-array (signed 32-bit components).
+pub fn uuid_to_snbt_int_array(hi: u64, lo: u64) -> str {
+    let i0: i32 = u32_as_i32((hi >> 32u64).to_u32())
+    let i1: i32 = u32_as_i32((hi & 0xFFFF_FFFFu64).to_u32())
+    let i2: i32 = u32_as_i32((lo >> 32u64).to_u32())
+    let i3: i32 = u32_as_i32((lo & 0xFFFF_FFFFu64).to_u32())
+    "[I;$i0,$i1,$i2,$i3]"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn u32_as_i32(v: u32) -> i32 {
+    if v >= 0x8000_0000u32 {
+        (v.to_i64() - 0x1_0000_0000i64).to_i32()
+    } else {
+        v.to_i32()
+    }
+}
+
+/// Handles Warp Drive on plain `minecraft:ender_pearl` use (spends hunger instead of consuming the pearl).
+pub fn handle_warp_drive_pearl(
+    mut ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    ev: marrow.EventContext,
+    tick: u64,
+    mut rng: Rng,
+) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if !cfg.items.warp_enabled || !ps_active(ps, IT_WARP_DRIVE, tick) { return false }
+    let pid: u32 = ev.player_id
+    if marrow.WorldRead.player_item_cooldown(pid, ht.ender_pearl) > 0.0f32 { return false }
+    let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { return false }
+    let creative: bool = pv.game_mode == marrow.GAME_MODE_CREATIVE
+    let cost: i32 = cfg.items.warp_hunger_cost
+    if !creative && pv.food.to_i32() < cost { return false }
+    let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(pid) else { return false }
+    if ps.uuid_hi == 0u64 && ps.uuid_lo == 0u64 { return false }
+
+    // Compute vanilla `Projectile.shootFromRotation(player, pitch, yaw, 0, 1.5F, 1.0F)` velocity.
+    let yr: f64 = yaw.to_f64() * (3.141592653589793f64 / 180.0f64)
+    let pr: f64 = pitch.to_f64() * (3.141592653589793f64 / 180.0f64)
+    let cp: f64 = std.f64.cos(pr)
+    let vx: f64 = -std.f64.sin(yr) * cp * 1.5f64 + pv.vx
+    let vy: f64 = -std.f64.sin(pr) * 1.5f64 + (if (pv.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32 { 0.0f64 } else { pv.vy })
+    let vz: f64 = std.f64.cos(yr) * cp * 1.5f64 + pv.vz
+    let eye_h: f64 = (marrow.WorldRead.player_eye_height(pid) ?? 1.62f32).to_f64()
+    let spawn_pos: marrow.Vec3d = marrow.Vec3d { x: pos.x, y: pos.y + eye_h - 0.1f64, z: pos.z }
+    let owner_s: str = uuid_to_snbt_int_array(ps.uuid_hi, ps.uuid_lo)
+    let snbt: str = "{Owner:$owner_s,Motion:[${vx}d,${vy}d,${vz}d]}"
+    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(ev.dim, spawn_pos, ht.ender_pearl, snbt)
+    if spawned.bits == 0u64 { return false }
+
+    marrow.Core.cancel_event()
+    if cost > 0i32 && !creative {
+        let _ = marrow.WorldWrite.player_set_food(pid, pv.food.to_i32() - cost, 0.0f32, 0.0f32, marrow.FOOD_MASK_FOOD)
+        let ep: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
+        marrow.WorldWrite.play_sound(ht.snd_eat, 0u64, ev.dim, pos, 0.5f32, ep, wire.SOUND_SRC_PLAYERS)
+    }
+    let tp: f32 = 0.4f32 / (rng_f32(mut rng) * 0.4f32 + 0.8f32)
+    marrow.WorldWrite.play_sound(ht.snd_pearl_throw, 0u64, ev.dim, pos, 0.5f32, tp, wire.SOUND_SRC_PLAYERS)
+    let _ = marrow.WorldWrite.player_set_item_cooldown(pid, ht.ender_pearl, 20i32)
+    let _ = marrow.WorldWrite.player_award_stat(pid, marrow.STAT_ITEM_USED, ht.ender_pearl, 1i32)
+    if cfg.items.warp_cooldown > 0i32 {
+        ps_set_cooldown(mut ps, ht, IT_WARP_DRIVE, tick, cfg.items.warp_cooldown * 20i32)
+    }
+    true
+}
+
+/// Finds a safe Chorus-Fruit-style teleport destination within diameter `32` (`[-16, +16]`).
+pub fn find_chorus_teleport(dim: i32, origin: marrow.Vec3d, mut rng: Rng) -> Option<marrow.Vec3d> needs { marrow.WorldRead } {
+    let (min_y, max_y) = match marrow.WorldRead.world_info(dim) {
+        .Some(wi) => (wi.min_y + 1i32, wi.min_y + wi.height - 2i32),
+        .None => (-63i32, 318i32),
+    }
+    let attempt: u32 = 0u32
+    while attempt < 16u32 {
+        attempt += 1u32
+        let tx: f64 = origin.x + (rng_f64(mut rng) - 0.5f64) * 32.0f64
+        let tz: f64 = origin.z + (rng_f64(mut rng) - 0.5f64) * 32.0f64
+        let start_y: i32 = clamp_i32(floor_i32(origin.y + (rng_f64(mut rng) - 0.5f64) * 32.0f64), min_y, max_y)
+        let bx: i32 = floor_i32(tx)
+        let bz: i32 = floor_i32(tz)
+        let y: i32 = start_y
+        while y > min_y {
+            let below: u32 = marrow.WorldRead.get_block(dim, bx, y - 1i32, bz)
+            let feet: u32 = marrow.WorldRead.get_block(dim, bx, y, bz)
+            let head: u32 = marrow.WorldRead.get_block(dim, bx, y + 1i32, bz)
+            let ss: [u32; 3] = [below, feet, head]
+            let fs: [marrow.BlockFacts; 3] = [marrow.block_facts_empty(); 3]
+            if marrow.WorldRead.block_facts(ss, mut fs) == 3u32 {
+                let solid_below: bool = (fs[0u64].flags & marrow.BLOCK_STURDY_UP) != 0u32
+                let clear_feet: bool = fs[1u64].box_count == 0u32 && (fs[1u64].flags & marrow.BLOCK_FLUID_ANY) == 0u32
+                let clear_head: bool = fs[2u64].box_count == 0u32 && (fs[2u64].flags & marrow.BLOCK_FLUID_ANY) == 0u32
+                if solid_below && clear_feet && clear_head {
+                    return .Some(marrow.Vec3d { x: bx.to_f64() + 0.5f64, y: y.to_f64(), z: bz.to_f64() + 0.5f64 })
+                }
+            }
+            y -= 1i32
+        }
+    }
+    .None
+}
+
+/// Attempts single-use `Chorus Totem` activation on `LIVING_DEATH_EV_TOTEM_CHECK`.
+pub fn try_activate_chorus_totem(
+    mut ps: PlayerState,
+    ht: HashTable,
+    cfg: Config,
+    ev: marrow.LivingDeathEvent,
+    mut scratch_entries: Vec<AccEntry>,
+    mut rng: Rng,
+) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if !cfg.items.chorus_totem_enabled { return false }
+    if (ev.flags & marrow.LIVING_DEATH_FLAG_BYPASSES_INVULN) != 0u32 { return false }
+    let pid: u32 = ev.player_id
+    let totem_h: u64 = ht.items[IT_CHORUS_TOTEM.to_u64()]
+    let consumed: bool = false
+    let used_meta: u32 = 0u32
+
+    // 1. Check equipped accessory slots first (matching upstream `EquipableTotem.findTotem`).
+    if acc_query_equipped(ht.svc_accessories, ps.uuid_hi, ps.uuid_lo, false, mut scratch_entries) {
+        for i in 0u64..scratch_entries.len() {
+            let e: AccEntry = scratch_entries[i]
+            if !e.cosmetic && e.item_hash == totem_h && e.count >= 1u32 {
+                if acc_consume_one(ht.svc_accessories, ps.uuid_hi, ps.uuid_lo, e) {
+                    consumed = true
+                    used_meta = e.meta_id
+                    ps.equip_dirty = true
+                    break
+                }
+            }
+        }
+    }
+
+    // 2. Otherwise check main hand and offhand (matching vanilla `DataComponents.DEATH_PROTECTION`).
+    if !consumed {
+        let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+        let slots: [u16; 2] = [if sel < 9u32 { sel.to_u16() } else { 0u16 }, 40u16]
+        for si in 0u64..2u64 {
+            let st: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slots[si])
+            if st.amount >= 1i64 && st.key.bits == totem_h {
+                let empty: marrow.StackHandle = marrow.StackHandle {
+                    key: if st.amount > 1i64 { st.key } else { resource.key_from_bits(0u64) }
+                    amount: st.amount - 1i64
+                    aux_val: if st.amount > 1i64 { st.aux_val } else { 0u64 }
+                }
+                if marrow.WorldWrite.set_player_slot(pid, slots[si], empty) {
+                    consumed = true
+                    used_meta = (st.aux_val & 0xFFFF_FFFFu64).to_u32()
+                    break
+                }
+            }
+        }
+    }
+
+    if !consumed { return false }
+
+    marrow.Core.cancel_event()
+    let _ = marrow.WorldWrite.player_set_health(pid, 1.0f32)
+    let _ = marrow.WorldWrite.player_clear_effects(pid)
+    if cfg.items.chorus_totem_health > 0i32 {
+        let _ = marrow.WorldWrite.player_heal(pid, cfg.items.chorus_totem_health.to_f32())
+    }
+    let _ = marrow.WorldWrite.player_award_stat(pid, marrow.STAT_ITEM_USED, totem_h, 1i32)
+
+    let (pos, yaw, pitch) = marrow.WorldRead.player_pose(pid) ?? (ev.pos, 0.0f32, 0.0f32)
+    let dst: marrow.Vec3d = find_chorus_teleport(ev.dim, pos, mut rng) ?? pos
+    if dst.x != pos.x || dst.y != pos.y || dst.z != pos.z {
+        let _ = marrow.WorldWrite.player_teleport(pid, ev.dim, dst, yaw, pitch)
+        marrow.WorldWrite.play_sound(ht.snd_chorus_tp, 0u64, ev.dim, dst, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+    }
+    let p_pos: marrow.Vec3d = marrow.Vec3d { x: dst.x, y: dst.y + 1.0f64, z: dst.z }
+    let delta: marrow.Vec3d = marrow.Vec3d { x: 0.4f64, y: 0.6f64, z: 0.4f64 }
+    let _ = marrow.WorldWrite.spawn_particle(ev.dim, ht.totem_of_undying, p_pos, delta, 0.35f32, 40u32, 0u64, 0u32)
+    marrow.WorldWrite.play_sound(ht.snd_totem_use, 0u64, ev.dim, p_pos, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+    let pkt: [u8; 14] = encode_s2c_item_activation(totem_h, used_meta)
+    let _ = marrow.Net.send_player(pid, ht.net_channel, pkt)
+    true
+}

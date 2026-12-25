@@ -1,0 +1,646 @@
+namespace artifacts
+
+// Canonical item, slot, toggle, sound, and identifier catalog for all 49
+// upstream Artifacts 15.1.3 items (1 spawn egg + 3 handheld + 45 wearables).
+
+/// Mod identifier and resource namespace.
+pub const MOD_ID: str = "artifacts"
+
+/// Total number of registered items (`0..49`).
+pub const ITEM_COUNT: u64 = 49u64
+/// First wearable artifact index (`plastic_drinking_hat`).
+pub const FIRST_WEARABLE: u64 = 4u64
+/// Number of wearable artifacts (`4..49`).
+pub const WEARABLE_COUNT: u64 = 45u64
+/// Sentinel meaning no matching item index.
+pub const ITEM_NONE: u8 = 255u8
+
+// Item indices (0..=48). Every index fits in a single `u64` bitmask.
+/// Index of `artifacts:mimic_spawn_egg`.
+pub const IT_MIMIC_SPAWN_EGG: u8 = 0u8
+/// Index of `artifacts:umbrella`.
+pub const IT_UMBRELLA: u8 = 1u8
+/// Index of `artifacts:everlasting_beef`.
+pub const IT_EVERLASTING_BEEF: u8 = 2u8
+/// Index of `artifacts:eternal_steak`.
+pub const IT_ETERNAL_STEAK: u8 = 3u8
+
+// Head (8)
+/// Index of `artifacts:plastic_drinking_hat`.
+pub const IT_PLASTIC_DRINKING_HAT: u8 = 4u8
+/// Index of `artifacts:novelty_drinking_hat`.
+pub const IT_NOVELTY_DRINKING_HAT: u8 = 5u8
+/// Index of `artifacts:snorkel`.
+pub const IT_SNORKEL: u8 = 6u8
+/// Index of `artifacts:night_vision_goggles`.
+pub const IT_NIGHT_VISION_GOGGLES: u8 = 7u8
+/// Index of `artifacts:villager_hat`.
+pub const IT_VILLAGER_HAT: u8 = 8u8
+/// Index of `artifacts:superstitious_hat`.
+pub const IT_SUPERSTITIOUS_HAT: u8 = 9u8
+/// Index of `artifacts:cowboy_hat`.
+pub const IT_COWBOY_HAT: u8 = 10u8
+/// Index of `artifacts:anglers_hat`.
+pub const IT_ANGLERS_HAT: u8 = 11u8
+
+// Necklace (9)
+/// Index of `artifacts:lucky_scarf`.
+pub const IT_LUCKY_SCARF: u8 = 12u8
+/// Index of `artifacts:scarf_of_invisibility`.
+pub const IT_SCARF_OF_INVISIBILITY: u8 = 13u8
+/// Index of `artifacts:cross_necklace`.
+pub const IT_CROSS_NECKLACE: u8 = 14u8
+/// Index of `artifacts:panic_necklace`.
+pub const IT_PANIC_NECKLACE: u8 = 15u8
+/// Index of `artifacts:shock_pendant`.
+pub const IT_SHOCK_PENDANT: u8 = 16u8
+/// Index of `artifacts:flame_pendant`.
+pub const IT_FLAME_PENDANT: u8 = 17u8
+/// Index of `artifacts:thorn_pendant`.
+pub const IT_THORN_PENDANT: u8 = 18u8
+/// Index of `artifacts:charm_of_sinking`.
+pub const IT_CHARM_OF_SINKING: u8 = 19u8
+/// Index of `artifacts:charm_of_shrinking`.
+pub const IT_CHARM_OF_SHRINKING: u8 = 20u8
+
+// Belt (8)
+/// Index of `artifacts:cloud_in_a_bottle`.
+pub const IT_CLOUD_IN_A_BOTTLE: u8 = 21u8
+/// Index of `artifacts:obsidian_skull`.
+pub const IT_OBSIDIAN_SKULL: u8 = 22u8
+/// Index of `artifacts:antidote_vessel`.
+pub const IT_ANTIDOTE_VESSEL: u8 = 23u8
+/// Index of `artifacts:universal_attractor`.
+pub const IT_UNIVERSAL_ATTRACTOR: u8 = 24u8
+/// Index of `artifacts:crystal_heart`.
+pub const IT_CRYSTAL_HEART: u8 = 25u8
+/// Index of `artifacts:helium_flamingo`.
+pub const IT_HELIUM_FLAMINGO: u8 = 26u8
+/// Index of `artifacts:chorus_totem`.
+pub const IT_CHORUS_TOTEM: u8 = 27u8
+/// Index of `artifacts:warp_drive`.
+pub const IT_WARP_DRIVE: u8 = 28u8
+
+// Hands (10)
+/// Index of `artifacts:digging_claws`.
+pub const IT_DIGGING_CLAWS: u8 = 29u8
+/// Index of `artifacts:feral_claws`.
+pub const IT_FERAL_CLAWS: u8 = 30u8
+/// Index of `artifacts:power_glove`.
+pub const IT_POWER_GLOVE: u8 = 31u8
+/// Index of `artifacts:fire_gauntlet`.
+pub const IT_FIRE_GAUNTLET: u8 = 32u8
+/// Index of `artifacts:pocket_piston`.
+pub const IT_POCKET_PISTON: u8 = 33u8
+/// Index of `artifacts:vampiric_glove`.
+pub const IT_VAMPIRIC_GLOVE: u8 = 34u8
+/// Index of `artifacts:golden_hook`.
+pub const IT_GOLDEN_HOOK: u8 = 35u8
+/// Index of `artifacts:onion_ring`.
+pub const IT_ONION_RING: u8 = 36u8
+/// Index of `artifacts:pickaxe_heater`.
+pub const IT_PICKAXE_HEATER: u8 = 37u8
+/// Index of `artifacts:withered_bracelet`.
+pub const IT_WITHERED_BRACELET: u8 = 38u8
+
+// Feet (9)
+/// Index of `artifacts:aqua_dashers`.
+pub const IT_AQUA_DASHERS: u8 = 39u8
+/// Index of `artifacts:bunny_hoppers`.
+pub const IT_BUNNY_HOPPERS: u8 = 40u8
+/// Index of `artifacts:kitty_slippers`.
+pub const IT_KITTY_SLIPPERS: u8 = 41u8
+/// Index of `artifacts:running_shoes`.
+pub const IT_RUNNING_SHOES: u8 = 42u8
+/// Index of `artifacts:snowshoes`.
+pub const IT_SNOWSHOES: u8 = 43u8
+/// Index of `artifacts:steadfast_spikes`.
+pub const IT_STEADFAST_SPIKES: u8 = 44u8
+/// Index of `artifacts:flippers`.
+pub const IT_FLIPPERS: u8 = 45u8
+/// Index of `artifacts:rooted_boots`.
+pub const IT_ROOTED_BOOTS: u8 = 46u8
+/// Index of `artifacts:strider_shoes`.
+pub const IT_STRIDER_SHOES: u8 = 47u8
+
+// All / hat (1)
+/// Index of `artifacts:whoopee_cushion`.
+pub const IT_WHOOPEE_CUSHION: u8 = 48u8
+
+// Slot categories
+/// Non-wearable item (spawn egg or handheld).
+pub const SLOT_CAT_NONE: u8 = 0u8
+/// `accessories:hat` slot.
+pub const SLOT_CAT_HAT: u8 = 1u8
+/// `accessories:necklace` slot.
+pub const SLOT_CAT_NECKLACE: u8 = 2u8
+/// `accessories:belt` slot.
+pub const SLOT_CAT_BELT: u8 = 3u8
+/// `accessories:hand` slot (2 slots by default).
+pub const SLOT_CAT_HAND: u8 = 4u8
+/// `accessories:shoes` slot.
+pub const SLOT_CAT_SHOES: u8 = 5u8
+
+// Toggleable ability IDs (0..=4) and bitmask bits (set = DISABLED by toggle, matching upstream `DISABLED_BY_TOGGLE`).
+/// Toggle ID for `charm_of_shrinking`.
+pub const TOGGLE_CHARM_OF_SHRINKING: u8 = 0u8
+/// Toggle ID for `charm_of_sinking`.
+pub const TOGGLE_CHARM_OF_SINKING: u8 = 1u8
+/// Toggle ID for `night_vision_goggles`.
+pub const TOGGLE_NIGHT_VISION_GOGGLES: u8 = 2u8
+/// Toggle ID for `scarf_of_invisibility`.
+pub const TOGGLE_SCARF_OF_INVISIBILITY: u8 = 3u8
+/// Toggle ID for `universal_attractor`.
+pub const TOGGLE_UNIVERSAL_ATTRACTOR: u8 = 4u8
+/// Number of toggleable artifact abilities.
+pub const TOGGLE_COUNT: u8 = 5u8
+/// Bitmask of all valid toggle bits.
+pub const TOGGLE_MASK: u8 = 0x1Fu8
+
+// Tool tier enum ordinals for `digging_claws`.
+/// Digging Claws tier: none (disabled).
+pub const TIER_NONE: u8 = 0u8
+/// Digging Claws tier: wood.
+pub const TIER_WOOD: u8 = 1u8
+/// Digging Claws tier: stone (default).
+pub const TIER_STONE: u8 = 2u8
+/// Digging Claws tier: iron.
+pub const TIER_IRON: u8 = 3u8
+/// Digging Claws tier: diamond.
+pub const TIER_DIAMOND: u8 = 4u8
+/// Digging Claws tier: netherite.
+pub const TIER_NETHERITE: u8 = 5u8
+
+/// Local screen ID for the native Artifacts configuration screen.
+pub const CONFIG_SCREEN_ID: u16 = 3401u16
+
+/// Packs a live Minecraft 32-bit entity ID with generation `1` (matching `Mc264Adapter.liveEntityId`).
+@budget(max_heap_allocs: 0)
+pub fn live_entity_id(mc_id: u32) -> ai.EntityId {
+    if mc_id == 0u32 { ai.ENTITY_NULL } else { ai.EntityId { bits: (1u64 << 32u64) | mc_id.to_u64() } }
+}
+
+/// Returns the single-bit mask `1 << idx` for `idx < 49`, or `0`.
+@budget(max_heap_allocs: 0)
+pub fn item_bit(idx: u8) -> u64 {
+    if idx.to_u64() >= ITEM_COUNT { 0u64 } else { 1u64 << idx.to_u64() }
+}
+
+/// Returns `true` when `idx` is one of the 45 wearable artifacts.
+@budget(max_heap_allocs: 0)
+pub fn item_is_wearable(idx: u8) -> bool {
+    idx.to_u64() >= FIRST_WEARABLE && idx.to_u64() < ITEM_COUNT
+}
+
+/// Returns the registry path (without `artifacts:`) for `idx`.
+pub fn item_path(idx: u8) -> str {
+    match idx {
+        0u8 => "mimic_spawn_egg",
+        1u8 => "umbrella",
+        2u8 => "everlasting_beef",
+        3u8 => "eternal_steak",
+        4u8 => "plastic_drinking_hat",
+        5u8 => "novelty_drinking_hat",
+        6u8 => "snorkel",
+        7u8 => "night_vision_goggles",
+        8u8 => "villager_hat",
+        9u8 => "superstitious_hat",
+        10u8 => "cowboy_hat",
+        11u8 => "anglers_hat",
+        12u8 => "lucky_scarf",
+        13u8 => "scarf_of_invisibility",
+        14u8 => "cross_necklace",
+        15u8 => "panic_necklace",
+        16u8 => "shock_pendant",
+        17u8 => "flame_pendant",
+        18u8 => "thorn_pendant",
+        19u8 => "charm_of_sinking",
+        20u8 => "charm_of_shrinking",
+        21u8 => "cloud_in_a_bottle",
+        22u8 => "obsidian_skull",
+        23u8 => "antidote_vessel",
+        24u8 => "universal_attractor",
+        25u8 => "crystal_heart",
+        26u8 => "helium_flamingo",
+        27u8 => "chorus_totem",
+        28u8 => "warp_drive",
+        29u8 => "digging_claws",
+        30u8 => "feral_claws",
+        31u8 => "power_glove",
+        32u8 => "fire_gauntlet",
+        33u8 => "pocket_piston",
+        34u8 => "vampiric_glove",
+        35u8 => "golden_hook",
+        36u8 => "onion_ring",
+        37u8 => "pickaxe_heater",
+        38u8 => "withered_bracelet",
+        39u8 => "aqua_dashers",
+        40u8 => "bunny_hoppers",
+        41u8 => "kitty_slippers",
+        42u8 => "running_shoes",
+        43u8 => "snowshoes",
+        44u8 => "steadfast_spikes",
+        45u8 => "flippers",
+        46u8 => "rooted_boots",
+        47u8 => "strider_shoes",
+        48u8 => "whoopee_cushion",
+        _ => "",
+    }
+}
+
+/// Returns the English display name for `idx` (used by the native config screen).
+pub fn item_display_name(idx: u8) -> str {
+    match idx {
+        0u8 => "Mimic Spawn Egg",
+        1u8 => "Umbrella",
+        2u8 => "Everlasting Beef",
+        3u8 => "Eternal Steak",
+        4u8 => "Plastic Drinking Hat",
+        5u8 => "Novelty Drinking Hat",
+        6u8 => "Snorkel",
+        7u8 => "Night Vision Goggles",
+        8u8 => "Villager Hat",
+        9u8 => "Superstitious Hat",
+        10u8 => "Cowboy Hat",
+        11u8 => "Angler's Hat",
+        12u8 => "Lucky Scarf",
+        13u8 => "Scarf of Invisibility",
+        14u8 => "Cross Necklace",
+        15u8 => "Panic Necklace",
+        16u8 => "Shock Pendant",
+        17u8 => "Flame Pendant",
+        18u8 => "Thorn Pendant",
+        19u8 => "Charm of Sinking",
+        20u8 => "Charm of Shrinking",
+        21u8 => "Cloud in a Bottle",
+        22u8 => "Obsidian Skull",
+        23u8 => "Antidote Vessel",
+        24u8 => "Universal Attractor",
+        25u8 => "Crystal Heart",
+        26u8 => "Helium Flamingo",
+        27u8 => "Chorus Totem",
+        28u8 => "Warp Drive",
+        29u8 => "Digging Claws",
+        30u8 => "Feral Claws",
+        31u8 => "Power Glove",
+        32u8 => "Fire Gauntlet",
+        33u8 => "Pocket Piston",
+        34u8 => "Vampiric Glove",
+        35u8 => "Golden Hook",
+        36u8 => "Onion Ring",
+        37u8 => "Pickaxe Heater",
+        38u8 => "Withered Bracelet",
+        39u8 => "Aqua-Dashers",
+        40u8 => "Bunny Hoppers",
+        41u8 => "Kitty Slippers",
+        42u8 => "Running Shoes",
+        43u8 => "Snowshoes",
+        44u8 => "Steadfast Spikes",
+        45u8 => "Flippers",
+        46u8 => "Rooted Boots",
+        47u8 => "Strider Shoes",
+        48u8 => "Whoopee Cushion",
+        _ => "",
+    }
+}
+
+/// Returns the full `artifacts:<path>` identifier string for `idx`.
+pub fn item_full_id(idx: u8) -> str {
+    let p: str = item_path(idx)
+    if p.is_empty() { "" } else { "artifacts:$p" }
+}
+
+/// Returns the `SLOT_CAT_*` category for `idx`.
+@budget(max_heap_allocs: 0)
+pub fn item_slot_cat(idx: u8) -> u8 {
+    if idx >= 4u8 && idx <= 11u8 { SLOT_CAT_HAT }
+    else if idx >= 12u8 && idx <= 20u8 { SLOT_CAT_NECKLACE }
+    else if idx >= 21u8 && idx <= 28u8 { SLOT_CAT_BELT }
+    else if idx >= 29u8 && idx <= 38u8 { SLOT_CAT_HAND }
+    else if idx >= 39u8 && idx <= 47u8 { SLOT_CAT_SHOES }
+    else if idx == IT_WHOOPEE_CUSHION { SLOT_CAT_HAT }
+    else { SLOT_CAT_NONE }
+}
+
+/// Returns `true` when `idx` counts as Piglin-safe gold armor while worn.
+@budget(max_heap_allocs: 0)
+pub fn item_is_piglin_loved(idx: u8) -> bool {
+    idx == IT_CROSS_NECKLACE
+        || idx == IT_ANTIDOTE_VESSEL
+        || idx == IT_UNIVERSAL_ATTRACTOR
+        || idx == IT_GOLDEN_HOOK
+}
+
+/// Returns `true` when `idx` has a cooldown-bearing wearable ability (shown in `CooldownOverlayRenderer`).
+@budget(max_heap_allocs: 0)
+pub fn item_has_cooldown_overlay(idx: u8) -> bool {
+    idx == IT_CROSS_NECKLACE
+        || idx == IT_PANIC_NECKLACE
+        || idx == IT_SHOCK_PENDANT
+        || idx == IT_FLAME_PENDANT
+        || idx == IT_THORN_PENDANT
+        || idx == IT_OBSIDIAN_SKULL
+        || idx == IT_ANTIDOTE_VESSEL
+        || idx == IT_HELIUM_FLAMINGO
+        || idx == IT_WARP_DRIVE
+        || idx == IT_WITHERED_BRACELET
+}
+
+/// Returns `true` when `idx` has an upstream `data/artifacts/tags/item/repairs_<path>.json` tag.
+@budget(max_heap_allocs: 0)
+pub fn item_has_repair_tag(idx: u8) -> bool {
+    idx >= 1u8 && idx.to_u64() < ITEM_COUNT && idx != IT_CHORUS_TOTEM
+}
+
+/// Returns the `TOGGLE_*` ID for `idx`, or `255` when `idx` is not toggleable.
+@budget(max_heap_allocs: 0)
+pub fn item_toggle_id(idx: u8) -> u8 {
+    if idx == IT_CHARM_OF_SHRINKING { TOGGLE_CHARM_OF_SHRINKING }
+    else if idx == IT_CHARM_OF_SINKING { TOGGLE_CHARM_OF_SINKING }
+    else if idx == IT_NIGHT_VISION_GOGGLES { TOGGLE_NIGHT_VISION_GOGGLES }
+    else if idx == IT_SCARF_OF_INVISIBILITY { TOGGLE_SCARF_OF_INVISIBILITY }
+    else if idx == IT_UNIVERSAL_ATTRACTOR { TOGGLE_UNIVERSAL_ATTRACTOR }
+    else { 255u8 }
+}
+
+/// Parses a toggle name (for `/artifacts toggle <ability>`) into a `TOGGLE_*` ID.
+pub fn toggle_id_from_name(name: str) -> Option<u8> {
+    if name == "charm_of_shrinking" { .Some(TOGGLE_CHARM_OF_SHRINKING) }
+    else if name == "charm_of_sinking" { .Some(TOGGLE_CHARM_OF_SINKING) }
+    else if name == "night_vision_goggles" { .Some(TOGGLE_NIGHT_VISION_GOGGLES) }
+    else if name == "scarf_of_invisibility" { .Some(TOGGLE_SCARF_OF_INVISIBILITY) }
+    else if name == "universal_attractor" { .Some(TOGGLE_UNIVERSAL_ATTRACTOR) }
+    else { .None }
+}
+
+/// Returns the human-readable name for a `TOGGLE_*` ID.
+pub fn toggle_display_name(tid: u8) -> str {
+    match tid {
+        0u8 => "Charm of Shrinking",
+        1u8 => "Charm of Sinking",
+        2u8 => "Night Vision Goggles",
+        3u8 => "Scarf of Invisibility",
+        4u8 => "Universal Attractor",
+        _ => "Unknown",
+    }
+}
+
+/// Returns the upstream equip `SoundEvent` identifier for a wearable `idx`.
+pub fn item_equip_sound_id(idx: u8) -> str {
+    if idx == IT_PLASTIC_DRINKING_HAT || idx == IT_NOVELTY_DRINKING_HAT || idx == IT_ANTIDOTE_VESSEL {
+        "minecraft:item.bottle.fill"
+    } else if idx == IT_CLOUD_IN_A_BOTTLE {
+        "minecraft:item.bottle.fill_dragonbreath"
+    } else if idx == IT_COWBOY_HAT || idx == IT_ANGLERS_HAT || idx == IT_ROOTED_BOOTS || idx == IT_STRIDER_SHOES {
+        "minecraft:item.armor.equip_leather"
+    } else if idx == IT_CROSS_NECKLACE || idx == IT_PANIC_NECKLACE || idx == IT_CRYSTAL_HEART {
+        "minecraft:item.armor.equip_diamond"
+    } else if idx == IT_OBSIDIAN_SKULL || idx == IT_FIRE_GAUNTLET || idx == IT_PICKAXE_HEATER {
+        "minecraft:item.armor.equip_iron"
+    } else if idx == IT_DIGGING_CLAWS || idx == IT_FERAL_CLAWS {
+        "minecraft:item.armor.equip_netherite"
+    } else if idx == IT_POCKET_PISTON {
+        "minecraft:block.piston.extend"
+    } else if idx == IT_HELIUM_FLAMINGO {
+        "artifacts:generic.pop"
+    } else if idx == IT_KITTY_SLIPPERS {
+        "minecraft:entity.cat.ambient"
+    } else if idx == IT_WHOOPEE_CUSHION {
+        "artifacts:item.whoopee_cushion.fart"
+    } else {
+        "minecraft:item.armor.equip_generic"
+    }
+}
+
+/// Returns the lowercase name of a `TIER_*` constant.
+pub fn tier_name(tier: u8) -> str {
+    match tier {
+        0u8 => "none",
+        1u8 => "wood",
+        2u8 => "stone",
+        3u8 => "iron",
+        4u8 => "diamond",
+        _ => "netherite",
+    }
+}
+
+/// Precomputed `xxh64` lookup table for all 49 items and frequently used vanilla IDs.
+@derive(Copy)
+pub struct HashTable {
+    /// `xxh64("artifacts:<path>", 0)` for each item `0..49`.
+    pub items: [u64; 49]
+    /// `xxh64("artifacts:mimic", 0)`.
+    pub ent_mimic: u64
+    /// `xxh64("minecraft:item", 0)`.
+    pub ent_item: u64
+    /// `xxh64("minecraft:lightning_bolt", 0)`.
+    pub ent_lightning: u64
+    /// `xxh64("minecraft:ender_pearl", 0)` (both item and entity type share this ID).
+    pub ender_pearl: u64
+    /// `xxh64("artifacts:magnetism", 0)`.
+    pub eff_magnetism: u64
+    /// `xxh64("minecraft:water_breathing", 0)`.
+    pub eff_water_breathing: u64
+    /// `xxh64("minecraft:night_vision", 0)`.
+    pub eff_night_vision: u64
+    /// `xxh64("minecraft:invisibility", 0)`.
+    pub eff_invisibility: u64
+    /// `xxh64("minecraft:speed", 0)`.
+    pub eff_speed: u64
+    /// `xxh64("minecraft:fire_resistance", 0)`.
+    pub eff_fire_resistance: u64
+    /// `xxh64("minecraft:haste", 0)`.
+    pub eff_haste: u64
+    /// `xxh64("minecraft:wither", 0)`.
+    pub eff_wither: u64
+    /// `xxh64("minecraft:jump_boost", 0)`.
+    pub eff_jump_boost: u64
+    /// `xxh64("minecraft:slow_falling", 0)`.
+    pub eff_slow_falling: u64
+    /// All 9 `#artifacts:antidote_vessel_cancellable` effect hashes.
+    pub antidote_effects: [u64; 9]
+    /// `xxh64` of `minecraft:lightning_bolt` damage type.
+    pub dmg_lightning: u64
+    /// `xxh64` of `minecraft:hot_floor` damage type.
+    pub dmg_hot_floor: u64
+    /// `xxh64` of `minecraft:campfire` damage type.
+    pub dmg_campfire: u64
+    /// `xxh64` of `minecraft:ender_pearl` damage type.
+    pub dmg_ender_pearl: u64
+    /// `xxh64` of `minecraft:thorns` damage type.
+    pub dmg_thorns: u64
+    /// `xxh64` of `minecraft:mob_attack` damage type.
+    pub dmg_mob_attack: u64
+    /// `xxh64` of `minecraft:fall` damage type.
+    pub dmg_fall: u64
+    /// Sound hashes.
+    pub snd_fart: u64
+    /// `artifacts:generic.pop`.
+    pub snd_pop: u64
+    /// `artifacts:entity.mimic.open`.
+    pub snd_mimic_open: u64
+    /// `artifacts:entity.mimic.close`.
+    pub snd_mimic_close: u64
+    /// `artifacts:entity.mimic.hurt`.
+    pub snd_mimic_hurt: u64
+    /// `artifacts:entity.mimic.death`.
+    pub snd_mimic_death: u64
+    /// `artifacts:block.water.step`.
+    pub snd_water_step: u64
+    /// `minecraft:block.wool.fall`.
+    pub snd_wool_fall: u64
+    /// `minecraft:entity.generic.eat`.
+    pub snd_eat: u64
+    /// `minecraft:entity.rabbit.hurt`.
+    pub snd_rabbit_hurt: u64
+    /// `minecraft:entity.cat.hurt`.
+    pub snd_cat_hurt: u64
+    /// `minecraft:item.totem.use`.
+    pub snd_totem_use: u64
+    /// `minecraft:item.chorus_fruit.teleport`.
+    pub snd_chorus_tp: u64
+    /// `minecraft:entity.ender_pearl.throw`.
+    pub snd_pearl_throw: u64
+    /// `minecraft:ui.hud.bubble_pop`.
+    pub snd_bubble_pop: u64
+    /// `minecraft:ui.button.click`.
+    pub snd_click: u64
+    /// `minecraft:totem_of_undying` (item and particle share this ID).
+    pub totem_of_undying: u64
+    /// `minecraft:jump` custom stat hash.
+    pub stat_jump: u64
+    /// `minecraft:raw_iron`.
+    pub raw_iron: u64
+    /// `minecraft:raw_copper`.
+    pub raw_copper: u64
+    /// `minecraft:raw_gold`.
+    pub raw_gold: u64
+    /// `minecraft:iron_ingot`.
+    pub iron_ingot: u64
+    /// `minecraft:copper_ingot`.
+    pub copper_ingot: u64
+    /// `minecraft:gold_ingot`.
+    pub gold_ingot: u64
+    /// `minecraft:iron_ore` / `deepslate_iron_ore` / `copper_ore` / `deepslate_copper_ore` / `gold_ore` / `deepslate_gold_ore`.
+    pub raw_ores: [u64; 6]
+    /// `accessories.api.v1` service hash.
+    pub svc_accessories: u64
+    /// `accessories.events.v1` topic hash.
+    pub topic_accessories: u64
+    /// Network channel hash (`artifacts:main`).
+    pub net_channel: u64
+}
+
+/// Builds the precomputed `HashTable`.
+pub fn hash_table_new() -> HashTable {
+    let items: [u64; 49] = [0u64; 49]
+    for i in 0u64..ITEM_COUNT {
+        items[i] = content.id_hash(MOD_ID, item_path(i.to_u8()))
+    }
+    let antidote: [u64; 9] = [
+        prim.id_hash_full("minecraft:blindness"),
+        prim.id_hash_full("minecraft:nausea"),
+        prim.id_hash_full("minecraft:mining_fatigue"),
+        prim.id_hash_full("minecraft:hunger"),
+        prim.id_hash_full("minecraft:levitation"),
+        prim.id_hash_full("minecraft:slowness"),
+        prim.id_hash_full("minecraft:poison"),
+        prim.id_hash_full("minecraft:weakness"),
+        prim.id_hash_full("minecraft:wither"),
+    ]
+    let ores: [u64; 6] = [
+        prim.id_hash_full("minecraft:iron_ore"),
+        prim.id_hash_full("minecraft:deepslate_iron_ore"),
+        prim.id_hash_full("minecraft:copper_ore"),
+        prim.id_hash_full("minecraft:deepslate_copper_ore"),
+        prim.id_hash_full("minecraft:gold_ore"),
+        prim.id_hash_full("minecraft:deepslate_gold_ore"),
+    ]
+    HashTable {
+        items
+        ent_mimic: prim.id_hash_full("artifacts:mimic")
+        ent_item: prim.id_hash_full("minecraft:item")
+        ent_lightning: prim.id_hash_full("minecraft:lightning_bolt")
+        ender_pearl: prim.id_hash_full("minecraft:ender_pearl")
+        eff_magnetism: prim.id_hash_full("artifacts:magnetism")
+        eff_water_breathing: prim.id_hash_full("minecraft:water_breathing")
+        eff_night_vision: prim.id_hash_full("minecraft:night_vision")
+        eff_invisibility: prim.id_hash_full("minecraft:invisibility")
+        eff_speed: prim.id_hash_full("minecraft:speed")
+        eff_fire_resistance: prim.id_hash_full("minecraft:fire_resistance")
+        eff_haste: prim.id_hash_full("minecraft:haste")
+        eff_wither: prim.id_hash_full("minecraft:wither")
+        eff_jump_boost: prim.id_hash_full("minecraft:jump_boost")
+        eff_slow_falling: prim.id_hash_full("minecraft:slow_falling")
+        antidote_effects: antidote
+        dmg_lightning: prim.id_hash_full("minecraft:lightning_bolt")
+        dmg_hot_floor: prim.id_hash_full("minecraft:hot_floor")
+        dmg_campfire: prim.id_hash_full("minecraft:campfire")
+        dmg_ender_pearl: prim.id_hash_full("minecraft:ender_pearl")
+        dmg_thorns: prim.id_hash_full("minecraft:thorns")
+        dmg_mob_attack: prim.id_hash_full("minecraft:mob_attack")
+        dmg_fall: prim.id_hash_full("minecraft:fall")
+        snd_fart: prim.id_hash_full("artifacts:item.whoopee_cushion.fart")
+        snd_pop: prim.id_hash_full("artifacts:generic.pop")
+        snd_mimic_open: prim.id_hash_full("artifacts:entity.mimic.open")
+        snd_mimic_close: prim.id_hash_full("artifacts:entity.mimic.close")
+        snd_mimic_hurt: prim.id_hash_full("artifacts:entity.mimic.hurt")
+        snd_mimic_death: prim.id_hash_full("artifacts:entity.mimic.death")
+        snd_water_step: prim.id_hash_full("artifacts:block.water.step")
+        snd_wool_fall: prim.id_hash_full("minecraft:block.wool.fall")
+        snd_eat: prim.id_hash_full("minecraft:entity.generic.eat")
+        snd_rabbit_hurt: prim.id_hash_full("minecraft:entity.rabbit.hurt")
+        snd_cat_hurt: prim.id_hash_full("minecraft:entity.cat.hurt")
+        snd_totem_use: prim.id_hash_full("minecraft:item.totem.use")
+        snd_chorus_tp: prim.id_hash_full("minecraft:item.chorus_fruit.teleport")
+        snd_pearl_throw: prim.id_hash_full("minecraft:entity.ender_pearl.throw")
+        snd_bubble_pop: prim.id_hash_full("minecraft:ui.hud.bubble_pop")
+        snd_click: prim.id_hash_full("minecraft:ui.button.click")
+        totem_of_undying: prim.id_hash_full("minecraft:totem_of_undying")
+        stat_jump: prim.id_hash_full("minecraft:jump")
+        raw_iron: prim.id_hash_full("minecraft:raw_iron")
+        raw_copper: prim.id_hash_full("minecraft:raw_copper")
+        raw_gold: prim.id_hash_full("minecraft:raw_gold")
+        iron_ingot: prim.id_hash_full("minecraft:iron_ingot")
+        copper_ingot: prim.id_hash_full("minecraft:copper_ingot")
+        gold_ingot: prim.id_hash_full("minecraft:gold_ingot")
+        raw_ores: ores
+        svc_accessories: marrow.service_hash("accessories.api.v1")
+        topic_accessories: marrow.service_hash("accessories.events.v1")
+        net_channel: prim.id_hash_full("artifacts:main")
+    }
+}
+
+/// Resolves an item `xxh64` hash to its `0..=48` index, or `ITEM_NONE` (`255`).
+@budget(max_heap_allocs: 0)
+pub fn catalog_find(ht: HashTable, item_hash: u64) -> u8 {
+    if item_hash == 0u64 { return ITEM_NONE }
+    let i: u64 = 0u64
+    while i < ITEM_COUNT {
+        if ht.items[i] == item_hash { return i.to_u8() }
+        i += 1u64
+    }
+    ITEM_NONE
+}
+
+/// Returns `true` when `effect_hash` is in `#artifacts:antidote_vessel_cancellable`.
+@budget(max_heap_allocs: 0)
+pub fn is_antidote_cancellable(ht: HashTable, effect_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < 9u64 {
+        if ht.antidote_effects[i] == effect_hash { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `block_hash` is a vanilla raw-material ore block.
+@budget(max_heap_allocs: 0)
+pub fn is_raw_ore_block(ht: HashTable, block_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < 6u64 {
+        if ht.raw_ores[i] == block_hash { return true }
+        i += 1u64
+    }
+    false
+}

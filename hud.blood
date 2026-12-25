@@ -1,0 +1,148 @@
+namespace artifacts
+
+// Client-side HUD overlays matching upstream `CooldownOverlayRenderer` and
+// `HeliumFlamingoOverlay` (rendered in `HUD_PHASE_POST_HOTBAR_DECORATIONS` and
+// `HUD_PHASE_POST_AIR` so they sit cleanly underneath screens and tooltips).
+
+priv const SPR_FLAMINGO: str = "assets/artifacts/textures/gui/sprites/hud/flamingo.png"
+priv const SPR_FLAMINGO_BURST: str = "assets/artifacts/textures/gui/sprites/hud/flamingo_bursting.png"
+priv const SPR_FLAMINGO_EMPTY: str = "assets/artifacts/textures/gui/sprites/hud/flamingo_empty.png"
+
+/// Client-side HUD overlay state.
+@derive(Copy, Eq)
+pub struct HudState {
+    /// Last popped bubble index for which `ui.hud.bubble_pop` played (`0` when reset).
+    pub last_bubble_pop: i32
+}
+
+/// Returns a fresh `HudState`.
+@budget(max_heap_allocs: 0)
+pub fn hud_state_new() -> HudState {
+    HudState { last_bubble_pop: 0i32 }
+}
+
+/// Computes `ceil(((current + offset) * 10) / max)` matching upstream `HeliumFlamingoOverlay`.
+@budget(max_heap_allocs: 0)
+pub fn flamingo_bubble_index(current: i32, max_val: i32, offset: i32) -> i32 {
+    if max_val <= 0i32 { return 0i32 }
+    let num: f64 = ((current + offset) * 10i32).to_f64()
+    std.f64.ceil(num / max_val.to_f64()).to_i32()
+}
+
+/// Renders the `CooldownOverlayRenderer` row of equipped artifacts currently on cooldown.
+pub fn render_cooldown_overlay(
+    cfg: Config,
+    ht: HashTable,
+    bars: marrow.HudBarsInfo,
+    equipped_mask: u64,
+    cooldowns: [SyncCooldown],
+) needs { marrow.Ui } {
+    if !cfg.client.enable_cooldown_overlay { return }
+    if (bars.flags & (marrow.HUD_BAR_FLAG_HUD_HIDDEN | marrow.HUD_BAR_FLAG_SPECTATOR)) != 0u32 { return }
+    if (bars.flags & marrow.HUD_BAR_FLAG_CAMERA_IS_PLAYER) == 0u32 { return }
+    if cooldowns.is_empty() { return }
+
+    let off: i32 = cfg.client.cooldown_overlay_offset
+    let (step, start) = if off < 0i32 {
+        (-20i32, bars.gui_width / 2i32 - 91i32 - 16i32 + off)
+    } else {
+        (20i32, bars.gui_width / 2i32 + 91i32 + off)
+    }
+    let y: f32 = (bars.gui_height - 19i32).to_f32()
+    let k: i32 = 0i32
+    for i in 0u64..cooldowns.len() {
+        let cd: SyncCooldown = cooldowns[i]
+        if cd.rem_ticks == 0u32 || cd.total_ticks == 0u32 { continue }
+        if !item_has_cooldown_overlay(cd.item_idx) { continue }
+        if (equipped_mask & item_bit(cd.item_idx)) == 0u64 { continue }
+        let x: f32 = (start + step * k).to_f32()
+        let frac: f32 = cd.rem_ticks.to_f32() / cd.total_ticks.to_f32()
+        let iv: marrow.ItemView = marrow.item_view_empty()
+        iv.id = item_full_id(cd.item_idx)
+        iv.count = 1u32
+        iv.cooldown01 = if frac > 1.0f32 { 1.0f32 } else { frac }
+        iv.key = ht.items[cd.item_idx.to_u64()]
+        marrow.Ui.item("art.cd.$k", iv, marrow.rect(x, y, 16.0f32, 16.0f32))
+        k += 1i32
+    }
+}
+
+/// Renders the 10-bubble `HeliumFlamingoOverlay` charge meter above the right-side status bars.
+pub fn render_flamingo_overlay(
+    mut hs: HudState,
+    cfg: Config,
+    ht: HashTable,
+    bars: marrow.HudBarsInfo,
+    equipped_mask: u64,
+    swim_flying: bool,
+    charge_permille: u16,
+    air_visible: bool,
+) needs { marrow.Ui } {
+    if (bars.flags & (marrow.HUD_BAR_FLAG_HUD_HIDDEN | marrow.HUD_BAR_FLAG_SPECTATOR)) != 0u32 { return }
+    if (bars.flags & marrow.HUD_BAR_FLAG_CAMERA_IS_PLAYER) == 0u32 { return }
+    if (equipped_mask & item_bit(IT_HELIUM_FLAMINGO)) == 0u64 { return }
+    if cfg.items.flamingo_flight_duration <= 0i32 { return }
+
+    let losing: bool = swim_flying
+    let max_prog: i32 = if losing {
+        cfg.items.flamingo_flight_duration * 20i32
+    } else {
+        let r: i32 = if cfg.items.flamingo_recharge_duration < 1i32 { 1i32 } else { cfg.items.flamingo_recharge_duration }
+        r * 20i32
+    }
+    let prog: i32 = (charge_permille.to_i32() * max_prog) / 1000i32
+    if !losing && prog >= max_prog {
+        hs.last_bubble_pop = 0i32
+        return
+    }
+    if !losing { hs.last_bubble_pop = 0i32 }
+
+    let base_y: i32 = (if air_visible { bars.air_top - 10i32 } else { bars.air_top })
+        - cfg.client.helium_flamingo_overlay_offset
+    let hotbar_edge: i32 = bars.gui_width / 2i32 + 91i32
+
+    let full_b: i32 = flamingo_bubble_index(prog, max_prog, -2i32)
+    let pop_b: i32 = flamingo_bubble_index(prog, max_prog, 0i32)
+    let empty_b: i32 = flamingo_bubble_index(prog, max_prog, 2i32)
+
+    let k_full: u64 = prim.id_hash_full(SPR_FLAMINGO)
+    let k_burst: u64 = prim.id_hash_full(SPR_FLAMINGO_BURST)
+    let k_empty: u64 = prim.id_hash_full(SPR_FLAMINGO_EMPTY)
+    let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 9.0f32, 9.0f32)
+
+    let b: i32 = 1i32
+    while b <= 10i32 {
+        let spr: u64 = if b <= full_b {
+            k_full
+        } else if b == pop_b && losing {
+            if hs.last_bubble_pop != b {
+                let empty_cnt: i32 = 10i32 - empty_b
+                let ve: i32 = if empty_cnt - 2i32 > 0i32 { empty_cnt - 2i32 } else { 0i32 }
+                let pe: i32 = if empty_cnt - 4i32 > 0i32 { empty_cnt - 4i32 } else { 0i32 }
+                let vol: f32 = 0.5f32 + 0.1f32 * ve.to_f32()
+                let pit: f32 = 1.0f32 + 0.1f32 * pe.to_f32()
+                let _ = marrow.Ui.play_client_sound(ht.snd_bubble_pop, 0u8, vol, pit, true, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 })
+                hs.last_bubble_pop = b
+            }
+            k_burst
+        } else if !losing || b > empty_b {
+            k_empty
+        } else {
+            0u64
+        }
+        if spr != 0u64 {
+            let x: i32 = hotbar_edge - (b - 1i32) * 8i32 - 9i32
+            let y: i32 = base_y
+            if losing && full_b <= 6i32 && (bars.gui_ticks & 1i32) == (b & 1i32) {
+                let h: u64 = splitmix64((bars.gui_ticks.to_i64() & 0xFFFF_FFFFi64).to_u64() ^ (b.to_u64() << 16u64))
+                let shift: u64 = if full_b > 2i32 { (full_b - 2i32).to_u64() } else { 0u64 }
+                let denom: u64 = 1u64 << shift
+                if (h % denom) == 0u64 && ((h >> 8u64) & 1u64) == 0u64 {
+                    y += 1i32
+                }
+            }
+            let _ = marrow.Ui.sprite(spr, src, marrow.rect(x.to_f32(), y.to_f32(), 9.0f32, 9.0f32), 0xFFFF_FFFFu32)
+        }
+        b += 1i32
+    }
+}
