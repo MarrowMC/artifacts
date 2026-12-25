@@ -295,7 +295,7 @@ pub fn render_config_screen(mut cs: ConfigScreenState, ht: HashTable) needs { ma
     let well_r: marrow.Rect = marrow.rect(px + 8.0f32, tab_y + 16.0f32, pw - 16.0f32, ph - 62.0f32)
     let inner: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, "art.cfg.well", well_r)
     let row_h: f32 = 20.0f32
-    let rows: u32 = if cs.tab == 0u8 { 10u32 }
+    let rows: u32 = if cs.tab == 0u8 { 13u32 }
         else if cs.tab == 1u8 { 7u32 }
         else if cs.selected_item == 0u8 { 48u32 }
         else { 7u32 }
@@ -321,7 +321,10 @@ pub fn render_config_screen(mut cs: ConfigScreenState, ht: HashTable) needs { ma
         cs.draft.general.campsite_mimic_chance = slider_pct(th, "art.cfg.g.cm", "Mimic Chance", cs.draft.general.campsite_mimic_chance, 0.0f64, 1.0f64, 0.05f64, marrow.rect(x, y, w, 17.0f32)); y += row_h
         cs.draft.general.campsite_allow_light_sources = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cl", "Campsite Light Sources", cs.draft.general.campsite_allow_light_sources, marrow.rect(x, y, w, 17.0f32)); y += row_h
         cs.draft.general.campsite_minimalist = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cmi", "Minimalist Campsites", cs.draft.general.campsite_minimalist, marrow.rect(x, y, w, 17.0f32)); y += row_h
-        cs.draft.general.campsite_use_modded_chests = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cmc", "Use Modded Chests", cs.draft.general.campsite_use_modded_chests, marrow.rect(x, y, w, 17.0f32))
+        cs.draft.general.campsite_use_modded_chests = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cmc", "Use Modded Chests", cs.draft.general.campsite_use_modded_chests, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.can_be_damaged = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.cbd", "Artifacts Can Be Damaged", cs.draft.general.can_be_damaged, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.indestructible = kit_vanilla.mc_toggle_sdk(th, "art.cfg.g.ind", "Indestructible (Clamp at 1)", cs.draft.general.indestructible, marrow.rect(x, y, w, 17.0f32)); y += row_h
+        cs.draft.general.default_max_damage = slider_i32(th, "art.cfg.g.md", "Default Max Damage", cs.draft.general.default_max_damage, 16i32, 2048i32, 16i32, marrow.rect(x, y, w, 17.0f32))
     } else if cs.tab == 1u8 {
         cs.draft.client.show_artifacts_on_players = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.show", "Show Artifacts on Players", cs.draft.client.show_artifacts_on_players, marrow.rect(x, y, w, 17.0f32)); y += row_h
         cs.draft.client.show_first_person_gloves = kit_vanilla.mc_toggle_sdk(th, "art.cfg.c.fp", "Show First-Person Gloves", cs.draft.client.show_first_person_gloves, marrow.rect(x, y, w, 17.0f32)); y += row_h

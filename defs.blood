@@ -117,7 +117,7 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         if idx == IT_MIMIC_SPAWN_EGG {
             def.max_stack = 64u16
             def.rarity = content.RARITY_COMMON
-            def.flags = content.ITEM_USE_ON_HOOK
+            def.flags = 0u32
         } else if idx == IT_UMBRELLA {
             // Stone attackDamageBonus (1.0) + player base (1.0) = 2.0; speed = (1 / 0.75) - 4 = -2.6666667.
             def.category = content.ITEM_WEAPON
@@ -147,7 +147,13 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
             ex.use_anim = content.USE_ANIM_BLOCK
             ex.continuous_use_ticks = 72000u32
             ex.flags = content.MITX_FLAG_HAS_WEAPON_DAMAGE
+                | content.MITX_FLAG_NO_BLOCK_TRANSFORM
+                | content.MITX_FLAG_UPRIGHT_SPEAR_HOLD
             ex.weapon_damage_per_attack = 1u8
+            has_ex = true
+        }
+        if item_is_damageable(idx) {
+            ex.flags = ex.flags | content.MITX_FLAG_INDESTRUCTIBLE_AT_ONE
             has_ex = true
         }
         if item_has_repair_tag(idx) {
@@ -174,9 +180,21 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         tracking_range: 8u16
         update_interval: 3u8
         spawn_group: content.SPAWN_MISC
-        flags: content.ENT_PUSHABLE | content.ENT_SUMMONABLE | content.ENT_SAVEABLE
+        flags: content.ENT_PUSHABLE
+            | content.ENT_SUMMONABLE
+            | content.ENT_SAVEABLE
+            | content.ENT_HOSTILE
+            | content.ENT_PERSISTENT
+            | content.ENT_SILENT_DEFAULT_SOUNDS
+            | content.ENT_MOB_RENDERER
+            | content.ENT_NO_DROWN
+            | content.ENT_NO_FLUID_PUSH
         model_id: 0u32
     })
+
+    // 3b. Bind `artifacts:mimic_spawn_egg` as a vanilla `SpawnEggItem` (MSEG) and register `artifacts:fart` (MGEV).
+    pack.set_item_spawn_egg(MOD_ID, "mimic_spawn_egg", "artifacts:mimic")
+    pack.add_game_event(MOD_ID, "fart", 16u16, 3u8)
 
     // 4. Magnetism mob effect (beneficial, 0x943DBA, ticks every tick).
     pack.add_effect(MOD_ID, "magnetism", content.EffectDef {

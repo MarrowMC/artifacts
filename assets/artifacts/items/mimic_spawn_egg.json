@@ -1,6 +1,65 @@
 {
   "model": {
-    "type": "minecraft:model",
-    "model": "artifacts:item/mimic_spawn_egg"
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "index": 0,
+    "cases": [
+      {
+        "when": "mb",
+        "model": {
+          "type": "minecraft:select",
+          "property": "minecraft:local_time",
+          "pattern": "MM-dd",
+          "cases": [
+            {
+              "when": [
+                "12-24",
+                "12-25",
+                "12-26",
+                "04-01"
+              ],
+              "model": {
+                "type": "minecraft:model",
+                "model": "artifacts:item/wearable/mimic_bottom_christmas"
+              }
+            }
+          ],
+          "fallback": {
+            "type": "minecraft:model",
+            "model": "artifacts:item/wearable/mimic_bottom"
+          }
+        }
+      },
+      {
+        "when": "ml",
+        "model": {
+          "type": "minecraft:select",
+          "property": "minecraft:local_time",
+          "pattern": "MM-dd",
+          "cases": [
+            {
+              "when": [
+                "12-24",
+                "12-25",
+                "12-26",
+                "04-01"
+              ],
+              "model": {
+                "type": "minecraft:model",
+                "model": "artifacts:item/wearable/mimic_lid_christmas"
+              }
+            }
+          ],
+          "fallback": {
+            "type": "minecraft:model",
+            "model": "artifacts:item/wearable/mimic_lid"
+          }
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:model",
+      "model": "artifacts:item/mimic_spawn_egg"
+    }
   }
 }

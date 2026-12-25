@@ -28,22 +28,28 @@ priv const PM_OV0: u64 = 16u64   // "ov0"   (warp_drive flash 0)
 priv const PM_OV1: u64 = 17u64   // "ov1"
 priv const PM_OV2: u64 = 18u64   // "ov2"
 priv const PM_OV3: u64 = 19u64   // "ov3"
+priv const PM_MB: u64 = 20u64    // "mb"    (mimic bottom chest + lower teeth)
+priv const PM_ML: u64 = 21u64    // "ml"    (mimic lid chest + latch + upper teeth)
+priv const PM_EWL: u64 = 22u64   // "ewl"   (pocket_piston extended wide left)
+priv const PM_EWR: u64 = 23u64   // "ewr"   (pocket_piston extended wide right)
+priv const PM_ESL: u64 = 24u64   // "esl"   (pocket_piston extended slim left)
+priv const PM_ESR: u64 = 25u64   // "esr"   (pocket_piston extended slim right)
 /// Total number of shared `custom_model_data` part tags.
-pub const PART_META_COUNT: u64 = 20u64
+pub const PART_META_COUNT: u64 = 26u64
 
-/// Client-side cache of interned `meta_id`s for the 20 wearable part selectors.
+/// Client-side cache of interned `meta_id`s for the 26 wearable and Mimic part selectors.
 @derive(Copy, Eq)
 pub struct WearableMetaCache {
-    /// `true` once all 20 tags were attempted.
+    /// `true` once all 26 tags were interned.
     pub ready: bool
     /// Interned `meta_id` per `PM_*` slot (`0` if unavailable).
-    pub ids: [u32; 20]
+    pub ids: [u32; 26]
 }
 
 /// Returns an uninitialized `WearableMetaCache`.
 @budget(max_heap_allocs: 0)
 pub fn wearable_meta_cache_new() -> WearableMetaCache {
-    WearableMetaCache { ready: false, ids: [0u32; 20] }
+    WearableMetaCache { ready: false, ids: [0u32; 26] }
 }
 
 /// Returns the `custom_model_data.strings[0]` tag for index `i`.
@@ -68,7 +74,13 @@ pub fn part_meta_tag(i: u64) -> str {
         16u64 => "ov0",
         17u64 => "ov1",
         18u64 => "ov2",
-        _ => "ov3",
+        19u64 => "ov3",
+        20u64 => "mb",
+        21u64 => "ml",
+        22u64 => "ewl",
+        23u64 => "ewr",
+        24u64 => "esl",
+        _ => "esr",
     }
 }
 
@@ -168,6 +180,7 @@ pub fn build_wearable_attachments(
     is_invisible: bool,
     has_armor_boots: bool,
     left_handed: bool,
+    is_swinging: bool,
     age_ticks: u64,
     mut out: Vec<marrow.EntityAttachment>,
 ) {
@@ -243,21 +256,29 @@ pub fn build_wearable_attachments(
             }
         } else if cat == SLOT_CAT_HAND {
             // Slot 0 = main arm, slot 1 = off arm (matching upstream GloveArtifactRenderer).
-            let is_left: bool = if (e.index % 2u32) == 0u32 { left_handed } else { !left_handed }
+            let is_main: bool = (e.index % 2u32) == 0u32
+            let is_left: bool = if is_main { left_handed } else { !left_handed }
             let bone: u8 = if is_left { marrow.ATTACH_BONE_LEFT_ARM } else { marrow.ATTACH_BONE_RIGHT_ARM }
-            let wm: u32 = cache.ids[if is_left { PM_WL } else { PM_WR }]
-            let sm: u32 = cache.ids[if is_left { PM_SL } else { PM_SR }]
+            let ext_piston: bool = idx == IT_POCKET_PISTON && is_main && is_swinging
+            let wm: u32 = if ext_piston {
+                cache.ids[if is_left { PM_EWL } else { PM_EWR }]
+            } else {
+                cache.ids[if is_left { PM_WL } else { PM_WR }]
+            }
+            let sm: u32 = if ext_piston {
+                cache.ids[if is_left { PM_ESL } else { PM_ESR }]
+            } else {
+                cache.ids[if is_left { PM_SL } else { PM_SR }]
+            }
             let has_glow: bool = idx == IT_FIRE_GAUNTLET || idx == IT_PICKAXE_HEATER
             if is_player {
-                // Note: `Mc264Wearables.onSubmitFirstPersonHand` currently skips SLIM_ONLY/WIDE_ONLY (GAP-ART-08),
-                // so attach FIRST_PERSON_ARM on the wide variant only until the 4-line host filter lands.
                 push_att(mut out, mk_att(bone, ih, wm, marrow.ATTACH_FLAG_WIDE_ONLY | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
-                push_att(mut out, mk_att(bone, ih, sm, marrow.ATTACH_FLAG_SLIM_ONLY, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                push_att(mut out, mk_att(bone, ih, sm, marrow.ATTACH_FLAG_SLIM_ONLY | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
                 if has_glow {
                     let owm: u32 = cache.ids[if is_left { PM_OWL } else { PM_OWR }]
                     let osm: u32 = cache.ids[if is_left { PM_OSL } else { PM_OSR }]
                     push_att(mut out, mk_att(bone, ih, owm, marrow.ATTACH_FLAG_WIDE_ONLY | marrow.ATTACH_FLAG_FULLBRIGHT | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
-                    push_att(mut out, mk_att(bone, ih, osm, marrow.ATTACH_FLAG_SLIM_ONLY | marrow.ATTACH_FLAG_FULLBRIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
+                    push_att(mut out, mk_att(bone, ih, osm, marrow.ATTACH_FLAG_SLIM_ONLY | marrow.ATTACH_FLAG_FULLBRIGHT | fp_flag, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
                 }
             } else {
                 push_att(mut out, mk_att(bone, ih, wm, 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
@@ -275,4 +296,54 @@ pub fn build_wearable_attachments(
             push_att(mut out, mk_att(marrow.ATTACH_BONE_RIGHT_LEG, ih, rm, 0u8, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32))
         }
     }
+}
+
+/// Computes upstream `MimicModel.setChestRotations` `(bottom_deg, lid_deg)` for `ticks_in_air`.
+@budget(max_heap_allocs: 0)
+pub fn mimic_jaw_angles(ticks_in_air: u16) -> (f32, f32) {
+    if ticks_in_air == 0u16 { return (0.0f32, 0.0f32) }
+    let t: f32 = ticks_in_air.to_f32()
+    let bot: f32 = if t * 3.0f32 > 30.0f32 { 30.0f32 } else { t * 3.0f32 }
+    let lid: f32 = if t * -6.0f32 < -60.0f32 { -60.0f32 } else { t * -6.0f32 }
+    (bot, lid)
+}
+
+/// Builds the 2-part animated `MimicEntity` attachments (`bottom` + `lid` with hurt overlay)
+/// anchored at the rear hinge `(0, 15/16, 7/16)` in `LivingEntityRenderer` model space.
+@budget(max_heap_allocs: 0)
+pub fn build_mimic_attachments(
+    ht: HashTable,
+    cache: WearableMetaCache,
+    ticks_in_air: u16,
+) -> [marrow.EntityAttachment; 2] {
+    let ih: u64 = ht.items[IT_MIMIC_SPAWN_EGG.to_u64()]
+    let (bot_deg, lid_deg) = mimic_jaw_angles(ticks_in_air)
+    let ty: f32 = 15.0f32 / 16.0f32
+    let tz: f32 = 7.0f32 / 16.0f32
+    let fl: u8 = marrow.ATTACH_FLAG_HURT_OVERLAY
+    let bot: marrow.EntityAttachment = marrow.EntityAttachment {
+        bone: marrow.ATTACH_BONE_ROOT
+        kind: marrow.ATTACH_KIND_ITEM
+        display_ctx: marrow.DISPLAY_CTX_NONE
+        flags: fl
+        item_hash: ih
+        meta_id: cache.ids[PM_MB]
+        tx: 0.0f32, ty, tz
+        rx: 180.0f32 + bot_deg, ry: 0.0f32, rz: 0.0f32
+        sx: 1.0f32, sy: 1.0f32, sz: 1.0f32
+        tint_rgba: 0xFFFF_FFFFu32
+    }
+    let lid: marrow.EntityAttachment = marrow.EntityAttachment {
+        bone: marrow.ATTACH_BONE_ROOT
+        kind: marrow.ATTACH_KIND_ITEM
+        display_ctx: marrow.DISPLAY_CTX_NONE
+        flags: fl
+        item_hash: ih
+        meta_id: cache.ids[PM_ML]
+        tx: 0.0f32, ty, tz
+        rx: 180.0f32 + lid_deg, ry: 0.0f32, rz: 0.0f32
+        sx: 1.0f32, sy: 1.0f32, sz: 1.0f32
+        tint_rgba: 0xFFFF_FFFFu32
+    }
+    [bot, lid]
 }

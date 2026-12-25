@@ -385,6 +385,48 @@ pub fn loot_registry_new() -> LootRegistry {
     }
 }
 
+priv fn entry_has_named_tag(kind: u8, entry_hash: u64, tag_name: str, tag_hash: u64) -> bool needs { marrow.Data } {
+    if entry_hash == 0u64 { return false }
+    if marrow.Data.tag_has(tag_hash, resource.key_from_bits(entry_hash)) { return true }
+    let buf: [u8; 2048] = [0u8; 2048]
+    let n: i64 = marrow.Data.entry_tags(kind, entry_hash, mut buf)
+    if n <= 0i64 { return false }
+    let len: u64 = if n.to_u64() > 2048u64 { 2048u64 } else { n.to_u64() }
+    let nlen: u64 = tag_name.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= len {
+        if i == len || buf[i] == 10u8 {
+            if i - start == nlen {
+                let eq: bool = true
+                let k: u64 = 0u64
+                while k < nlen {
+                    if buf[start + k] != tag_name.byte(k) { eq = false; break }
+                    k += 1u64
+                }
+                if eq { return true }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `block_hash` is a vanilla raw-ore block or in `#c:ores`.
+pub fn is_smeltable_ore_block(ht: HashTable, block_hash: u64) -> bool needs { marrow.Data } {
+    is_raw_ore_block(ht, block_hash)
+        || entry_has_named_tag(marrow.TAG_KIND_BLOCK, block_hash, "c:ores", ht.tag_c_ores)
+}
+
+/// Returns `true` when `item_hash` is a vanilla raw material or in `#c:raw_materials`.
+pub fn is_raw_material_item(ht: HashTable, item_hash: u64) -> bool needs { marrow.Data } {
+    item_hash == ht.raw_iron
+        || item_hash == ht.raw_copper
+        || item_hash == ht.raw_gold
+        || entry_has_named_tag(marrow.TAG_KIND_ITEM, item_hash, "c:raw_materials", ht.tag_c_raw_materials)
+}
+
 /// Applies chest, archaeology, cow/mooshroom, mimic, campsite, and Pickaxe Heater edits during `HOOK_LOOT_MODIFY`.
 pub fn apply_loot_modify(
     reg: LootRegistry,
@@ -393,7 +435,7 @@ pub fn apply_loot_modify(
     info: marrow.LootContextInfo,
     breaker_has_heater: bool,
     mut rng: Rng,
-) needs { marrow.WorldWrite } {
+) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     // 1. Mimic & master artifact table: enforce live per-item `generateAsLoot` and exact single drop.
     if info.table_hash == reg.tbl_mimic || info.table_hash == reg.tbl_artifact {
         let _ = marrow.loot_clear()
@@ -429,33 +471,37 @@ pub fn apply_loot_modify(
         return
     }
 
-    // 4. Pickaxe Heater: auto-smelt raw materials dropped from ore blocks (preserving exact Fortune count).
+    // 4. Pickaxe Heater: auto-smelt `#c:raw_materials` dropped from `#c:ores` via `WorldRead.match_cooking`
+    //    (preserving exact Fortune count and supporting modded/datapack smelting recipes).
     if breaker_has_heater
         && cfg.items.pickaxe_heater_enabled
         && (info.flags & marrow.LOOT_FLAG_HAS_BLOCK) != 0u32
         && (info.flags & marrow.LOOT_FLAG_SILK_TOUCH) == 0u32
-        && is_raw_ore_block(ht, info.block_hash)
+        && is_smeltable_ore_block(ht, info.block_hash)
     {
         let buf: [marrow.LootStack; 32] = [marrow.loot_stack_empty(); 32]
         let n: u32 = marrow.WorldWrite.loot_stacks(mut buf)
         let lim: u64 = if n.to_u64() < 32u64 { n.to_u64() } else { 32u64 }
         let xp_total: i32 = 0i32
-        let did_iron: bool = false
-        let did_copper: bool = false
-        let did_gold: bool = false
+        let replaced: [u64; 16] = [0u64; 16]
+        let rep_n: u64 = 0u64
         for i in 0u64..lim {
-            let (out_h, xp_each) = pickaxe_heater_smelt(ht, buf[i].item_hash)
-            if out_h != 0u64 {
-                xp_total += roll_smelt_xp(xp_each, mut rng)
-                if buf[i].item_hash == ht.raw_iron && !did_iron {
-                    let _ = marrow.loot_replace(ht.raw_iron, out_h, 0u32)
-                    did_iron = true
-                } else if buf[i].item_hash == ht.raw_copper && !did_copper {
-                    let _ = marrow.loot_replace(ht.raw_copper, out_h, 0u32)
-                    did_copper = true
-                } else if buf[i].item_hash == ht.raw_gold && !did_gold {
-                    let _ = marrow.loot_replace(ht.raw_gold, out_h, 0u32)
-                    did_gold = true
+            let ih: u64 = buf[i].item_hash
+            if ih == 0u64 || buf[i].count == 0u32 || !is_raw_material_item(ht, ih) { continue }
+            let mid: u32 = if buf[i].meta_id == marrow.META_ID_INVALID { 0u32 } else { buf[i].meta_id }
+            let .Some(cm) = marrow.WorldRead.match_cooking(info.dim, marrow.COOKING_SMELTING, ih, mid) else { continue }
+            let out_h: u64 = cm.result.key.bits
+            if out_h == 0u64 || cm.result.amount <= 0i64 { continue }
+            xp_total += roll_smelt_xp(cm.experience.to_f64(), mut rng)
+            let seen: bool = false
+            for ri in 0u64..rep_n {
+                if replaced[ri] == ih { seen = true; break }
+            }
+            if !seen {
+                let _ = marrow.loot_replace(ih, out_h, 0u32)
+                if rep_n < 16u64 {
+                    replaced[rep_n] = ih
+                    rep_n += 1u64
                 }
             }
         }

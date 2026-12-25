@@ -39,6 +39,8 @@ pub struct PlayerState {
     pub applied_fortune: i16
     /// Last applied Looting bonus.
     pub applied_looting: i16
+    /// Last applied `TRAIT_STAT_*` scalars (indexed by `1..=11`; slot `0` unused).
+    pub applied_scalars: [f32; 12]
     /// Bitmask of currently active transient attribute modifiers on this player.
     pub applied_attr_mask: u32
     /// Last mount entity receiving the Cowboy Hat speed modifier (`ENTITY_NULL` when none).
@@ -57,21 +59,24 @@ pub struct PlayerState {
     pub applied_cfg_rev: u64
 }
 
-/// Recent player block-break record linking `HOOK_BLOCK_BREAK` to `HOOK_LOOT_MODIFY` for Pickaxe Heater.
-@derive(Copy, Eq)
-pub struct RecentBreak {
-    /// Dimension ID.
-    pub dim: i32
-    /// Block X.
-    pub x: i32
-    /// Block Y.
-    pub y: i32
-    /// Block Z.
-    pub z: i32
-    /// Breaking player entity ID.
-    pub player_id: u32
-    /// Server tick when recorded.
-    pub tick: u64
+/// Bitmask of all `TRAIT_*` bits owned by Artifacts' `entity_set_traits` slot.
+pub const OWNED_TRAIT_MASK: u32 = marrow.TRAIT_PIGLIN_SAFE
+    | marrow.TRAIT_WALK_ON_SNOW
+    | marrow.TRAIT_WALK_ON_LAVA
+    | marrow.TRAIT_WALK_ON_ALL_FLUIDS
+    | marrow.TRAIT_SWIM_IN_AIR
+    | marrow.TRAIT_SINK_IN_WATER
+    | marrow.TRAIT_NO_RAIN
+    | marrow.TRAIT_ALLOW_FLOATING
+    | marrow.TRAIT_HIDE_EFFECT_PARTICLES
+    | marrow.TRAIT_REPEL_CREEPERS
+    | marrow.TRAIT_REPEL_PHANTOMS
+    | marrow.TRAIT_NO_WATER_MINE_PENALTY
+
+/// Returns the neutral default array for `PlayerState.applied_scalars` (indexed by `TRAIT_STAT_*`).
+@budget(max_heap_allocs: 0)
+pub fn default_trait_scalars() -> [f32; 12] {
+    [0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
 }
 
 // Modifier tracking bits inside `PlayerState.applied_attr_mask`.
@@ -118,6 +123,7 @@ pub fn player_state_new(player_id: u32, uuid_hi: u64, uuid_lo: u64) -> PlayerSta
         applied_traits: 0u32
         applied_fortune: 0i16
         applied_looting: 0i16
+        applied_scalars: default_trait_scalars()
         applied_attr_mask: 0u32
         buffed_mount: ai.ENTITY_NULL
         buffed_mount_amt: 0.0f64
@@ -355,14 +361,103 @@ priv fn block_name_matches_grass(state: u32) -> bool needs { marrow.WorldRead } 
         || s.starts_with("minecraft:podzol[")
 }
 
-priv fn player_holds_item(player_id: u32, item_hash: u64) -> bool needs { marrow.WorldRead } {
+/// Returns `true` when `(item_hash, meta_id)` is a damageable stack clamped at 1 durability remaining.
+pub fn is_stack_broken(item_hash: u64, meta_id: u32) -> bool needs { marrow.WorldRead } {
+    if item_hash == 0u64 || meta_id == marrow.META_ID_INVALID { return false }
+    match marrow.WorldRead.item_details_for(item_hash, meta_id) {
+        .Some(d) => d.max_damage > 0u32 && d.damage + 1u32 >= d.max_damage,
+        .None => false,
+    }
+}
+
+priv fn player_umbrella_hands(player_id: u32, item_hash: u64) -> u8 needs { marrow.WorldRead } {
+    let mask: u8 = 0u8
     let sel: u32 = marrow.WorldRead.player_selected_slot(player_id.to_u64())
     if sel < 9u32 {
         let mh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, sel.to_u16())
-        if mh.amount > 0i64 && mh.key.bits == item_hash { return true }
+        if mh.amount > 0i64 && mh.key.bits == item_hash && !is_stack_broken(item_hash, (mh.aux_val & 0xFFFF_FFFFu64).to_u32()) {
+            mask = mask | 1u8
+        }
     }
     let oh: marrow.StackHandle = marrow.WorldRead.player_slot_get(player_id, 40u16)
-    oh.amount > 0i64 && oh.key.bits == item_hash
+    if oh.amount > 0i64 && oh.key.bits == item_hash && !is_stack_broken(item_hash, (oh.aux_val & 0xFFFF_FFFFu64).to_u32()) {
+        mask = mask | 2u8
+    }
+    mask
+}
+
+priv fn sync_scalar(
+    mut ps: PlayerState,
+    eid: ai.EntityId,
+    stat: u16,
+    raw_val: f64,
+    lo: f64,
+    hi: f64,
+    force: bool,
+) needs { marrow.WorldWrite } {
+    let si: u64 = stat.to_u64()
+    if si == 0u64 || si >= 12u64 { return }
+    let def_v: f32 = marrow.trait_stat_default(stat)
+    let val: f32 = clamp_f64(raw_val, lo, hi, def_v.to_f64()).to_f32()
+    if force || std.f32.abs(ps.applied_scalars[si] - val) > 1.0e-5f32 {
+        if marrow.WorldWrite.entity_set_trait_scalar(eid, stat, val) {
+            ps.applied_scalars[si] = val
+        }
+    }
+}
+
+/// Applies runtime default `DataComponentPatch` SNBT overrides (Umbrella, Chorus Totem, optional
+/// `max_damage`) and `ITEM_RT_INDESTRUCTIBLE_{ON,OFF}` clamping on the server thread.
+/// Returns `(umbrella_ok, chorus_ok)`.
+pub fn apply_item_default_components(
+    ht: HashTable,
+    cfg: Config,
+    reset_first: bool,
+    had_durability: bool,
+) -> (bool, bool) needs { marrow.WorldWrite } {
+    let md: i32 = clamp_i32(cfg.general.default_max_damage, 1i32, 32767i32)
+    let umb_h: u64 = ht.items[IT_UMBRELLA.to_u64()]
+    if reset_first {
+        let _ = marrow.WorldWrite.item_set_default_components_snbt(umb_h, "")
+    }
+    let umb_base: str = "\"minecraft:equippable\":{slot:\"offhand\",swappable:false},\"minecraft:break_sound\":\"minecraft:item.shield.break\",\"minecraft:attack_animation\":{type:\"stab\",duration:15},\"minecraft:piercing_weapon\":{deals_knockback:true,dismounts:false,sound:\"minecraft:item.spear_wood.attack\",hit_sound:\"minecraft:item.spear_wood.hit\"},\"minecraft:damage_type\":\"minecraft:spear\",\"minecraft:attack_range\":{min_reach:0.0f,max_reach:3.5f,min_creative_reach:0.0f,max_creative_reach:5.5f,hitbox_margin:0.25f,mob_factor:0.5f},\"minecraft:minimum_attack_charge\":1.0f,\"minecraft:weapon\":{item_damage_per_attack:1,disable_blocking_for_seconds:0.0f}"
+    let umb_shield: str = if cfg.items.umbrella_is_shield {
+        ",\"minecraft:blocks_attacks\":{block_delay_seconds:0.25f,disable_cooldown_scale:1.0f,damage_reductions:[{horizontal_blocking_angle:90.0f,base:0.0f,factor:1.0f}],item_damage:{threshold:3.0f,base:1.0f,factor:1.0f},bypassed_by:\"#minecraft:bypasses_shield\",block_sound:\"minecraft:item.shield.block\",disabled_sound:\"minecraft:item.shield.break\"}"
+    } else {
+        ""
+    }
+    let umb_dur: str = if cfg.general.can_be_damaged { ",\"minecraft:max_damage\":$md" } else { "" }
+    let umb_snbt: str = "{$umb_base$umb_shield$umb_dur}"
+    let umb_ok: bool = marrow.WorldWrite.item_set_default_components_snbt(umb_h, umb_snbt)
+
+    let cho_h: u64 = ht.items[IT_CHORUS_TOTEM.to_u64()]
+    let cho_ok: bool = if cfg.items.chorus_totem_enabled {
+        let cho_snbt: str = "{\"minecraft:death_protection\":{death_effects:[{type:\"minecraft:clear_all_effects\"},{type:\"minecraft:teleport_randomly\",diameter:32.0f}]}}"
+        marrow.WorldWrite.item_set_default_components_snbt(cho_h, cho_snbt)
+    } else {
+        marrow.WorldWrite.item_set_default_components_snbt(cho_h, "")
+    }
+
+    let ind_mask: u8 = if cfg.general.indestructible {
+        marrow.ITEM_RT_INDESTRUCTIBLE_ON
+    } else {
+        marrow.ITEM_RT_INDESTRUCTIBLE_OFF
+    }
+    let dur_snbt: str = "{\"minecraft:max_damage\":$md}"
+    for i in 1u64..ITEM_COUNT {
+        let idx: u8 = i.to_u8()
+        if !item_is_damageable(idx) { continue }
+        let ih: u64 = ht.items[i]
+        let _ = marrow.WorldWrite.item_set_runtime_props(ih, ind_mask, 0i32, true)
+        if idx != IT_UMBRELLA {
+            if cfg.general.can_be_damaged {
+                let _ = marrow.WorldWrite.item_set_default_components_snbt(ih, dur_snbt)
+            } else if had_durability {
+                let _ = marrow.WorldWrite.item_set_default_components_snbt(ih, "")
+            }
+        }
+    }
+    (umb_ok, cho_ok)
 }
 
 priv fn player_effect_amp(player_id: u32, effect_hash: u64) -> i32 needs { marrow.WorldRead } {
@@ -392,7 +487,7 @@ pub fn try_fart(
     if rng_f64(mut rng) < cfg.items.whoopee_fart_chance {
         let pitch: f32 = 0.9f32 + rng_f32(mut rng) * 0.2f32
         marrow.WorldWrite.play_sound(ht.snd_fart, 0u64, dim, pos, 1.0f32, pitch, wire.SOUND_SRC_PLAYERS)
-        // `GameEvent` `artifacts:fart` (vibration frequency 3) awaits GAP-ART-08.
+        let _ = marrow.WorldWrite.emit_game_event(dim, pos, ht.ge_fart, live_entity_id(ps.player_id))
         return true
     }
     false
@@ -413,12 +508,15 @@ pub fn apply_post_eating_haste(
     let _ = marrow.WorldWrite.player_effect(ps.player_id.to_u64(), ht.eff_haste, dur, amp, false, true)
 }
 
-/// Pulls nearby `minecraft:item` entities toward `center` (upstream `MagnetismMobEffect`).
+/// Pulls nearby `minecraft:item` entities toward `entity_pos` (upstream `MagnetismMobEffect`),
+/// skipping items with an active pickup delay or thrown by `(owner_hi, owner_lo)`.
 pub fn apply_magnetism_tick(
     ht: HashTable,
     dim: i32,
     entity_pos: marrow.Vec3d,
     amplifier: i32,
+    owner_hi: u64,
+    owner_lo: u64,
 ) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
     let range_i: i32 = clamp_i32(1i32 + amplifier, 1i32, 10i32)
     let r: f64 = range_i.to_f64()
@@ -433,6 +531,16 @@ pub fn apply_magnetism_tick(
         let eid: ai.EntityId = buf[i]
         let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
         if info.type_hash != ht.ent_item || (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 { continue }
+        if marrow.WorldRead.entity_details(eid) is .Some(det) {
+            if (det.flags & marrow.ED_FLAG_PICKUP_DELAY) != 0u32 { continue }
+            if (det.flags & marrow.ED_FLAG_HAS_OWNER) != 0u32
+                && (owner_hi != 0u64 || owner_lo != 0u64)
+                && det.owner_uuid_hi == owner_hi
+                && det.owner_uuid_lo == owner_lo
+            {
+                continue
+            }
+        }
         if pulled > 50u32 { break }
         let cy: f64 = info.pos.y + (info.bb_max.y - info.bb_min.y) * 0.5f64
         let ic: marrow.Vec3d = marrow.Vec3d { x: info.pos.x, y: cy, z: info.pos.z }
@@ -475,6 +583,7 @@ pub fn tick_player(
     }
 
     let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { return }
+    if (pv.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 { return }
     let dim: i32 = marrow.WorldRead.player_dim(pid)
     let pos: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
     let eid: ai.EntityId = live_entity_id(pid)
@@ -487,10 +596,13 @@ pub fn tick_player(
     let sneaking: bool = (pv.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
     let sprinting: bool = (pv.flags & marrow.PLAYER_FLAG_SPRINTING) != 0u32
     let flying: bool = (pv.flags & marrow.PLAYER_FLAG_FLYING) != 0u32
+    let on_climbable: bool = (pv.flags & marrow.PLAYER_FLAG_ON_CLIMBABLE) != 0u32
+    let using_item: bool = (pv.flags & marrow.PLAYER_FLAG_USING_ITEM) != 0u32
+    let swinging: bool = (pv.flags & marrow.PLAYER_FLAG_SWINGING) != 0u32
     let creative: bool = pv.game_mode == marrow.GAME_MODE_CREATIVE
 
-    // Reset Cloud in a Bottle double-jump charge on ground.
-    if on_ground && (!in_water || ps_active(ps, IT_CHARM_OF_SINKING, tick)) {
+    // Reset Cloud in a Bottle double-jump charge on ground or climbable (ladder/vine).
+    if (on_ground || on_climbable) && (!in_water || ps_active(ps, IT_CHARM_OF_SINKING, tick)) {
         ps.can_double_jump = true
     }
 
@@ -568,12 +680,15 @@ pub fn tick_player(
         }
     }
 
-    // Umbrella slow-fall glider (`gravity * (1 - 0.875)` + reset fall distance).
+    // Umbrella upright hold & slow-fall glider (`gravity * (1 - 0.875)` + reset fall distance).
+    let umb_hands: u8 = player_umbrella_hands(pid, ht.items[IT_UMBRELLA.to_u64()])
+    let umbrella_upright: bool = umb_hands == 3u8 || (umb_hands != 0u8 && !using_item && !swinging)
+    let sinking_on: bool = ps_active(ps, IT_CHARM_OF_SINKING, tick) && cfg.items.sinking_enabled
     let umbrella_glide: bool = cfg.items.umbrella_is_glider
+        && umbrella_upright
         && !on_ground
         && pv.vy < 0.0f64
-        && (!in_water || ps_active(ps, IT_CHARM_OF_SINKING, tick))
-        && player_holds_item(pid, ht.items[IT_UMBRELLA.to_u64()])
+        && (!in_water || sinking_on)
         && player_effect_amp(pid, ht.eff_slow_falling) < 0i32
     sync_attr(mut ps, eid, AM_UMBRELLA_GRAV, "minecraft:gravity", "artifacts:umbrella_gravity",
         umbrella_glide, -0.875f64, marrow.ATTR_OP_ADD_MULTIPLIED_TOTAL, false)
@@ -581,7 +696,16 @@ pub fn tick_player(
         let _ = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
     }
 
-    // 3. Retained wearable traits (Piglin-safe, Powder Snow walk, Fortune, Looting).
+    // 2b. Helium Flamingo `SwimData` charge/deplete/recharge + fluid surface tension (before traits).
+    let fall_d: f32 = marrow.WorldRead.player_fall_distance(pid)
+    let has_flam: bool = ps_has(ps, IT_HELIUM_FLAMINGO)
+    if step_swim_data(mut ps, cfg, on_ground, in_water, in_lava, flying, creative, fall_d, has_flam) {
+        marrow.WorldWrite.play_sound(ht.snd_pop, 0u64, dim, pos, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+        let cd: i32 = if cfg.items.flamingo_cooldown * 20i32 < 5i32 { 5i32 } else { cfg.items.flamingo_cooldown * 20i32 }
+        ps_set_cooldown(mut ps, ht, IT_HELIUM_FLAMINGO, tick, cd)
+    }
+
+    // 3. Retained wearable traits (all 12 owned `TRAIT_*` bits + Fortune/Looting).
     let want_traits: u32 = 0u32
     if ps_has(ps, IT_CROSS_NECKLACE) || ps_has(ps, IT_ANTIDOTE_VESSEL) || ps_has(ps, IT_UNIVERSAL_ATTRACTOR) || ps_has(ps, IT_GOLDEN_HOOK) {
         want_traits = want_traits | marrow.TRAIT_PIGLIN_SAFE
@@ -589,10 +713,40 @@ pub fn tick_player(
     if ps_active(ps, IT_SNOWSHOES, tick) && cfg.items.snowshoes_powder_snow {
         want_traits = want_traits | marrow.TRAIT_WALK_ON_SNOW
     }
+    let aqua_on: bool = ps_active(ps, IT_AQUA_DASHERS, tick) && cfg.items.aqua_dashers_enabled && sprinting && !ps.break_surface_tension
+    if aqua_on {
+        want_traits = want_traits | marrow.TRAIT_WALK_ON_ALL_FLUIDS
+    }
+    if ps_active(ps, IT_STRIDER_SHOES, tick) && cfg.items.strider_enabled && sneaking && !ps.break_surface_tension {
+        want_traits = want_traits | marrow.TRAIT_WALK_ON_LAVA
+    }
+    if ps.swim_flying {
+        want_traits = want_traits | marrow.TRAIT_SWIM_IN_AIR
+    }
+    if sinking_on {
+        want_traits = want_traits | marrow.TRAIT_SINK_IN_WATER | marrow.TRAIT_NO_WATER_MINE_PENALTY
+    }
+    if umbrella_upright {
+        want_traits = want_traits | marrow.TRAIT_NO_RAIN
+        if cfg.items.umbrella_is_glider {
+            want_traits = want_traits | marrow.TRAIT_ALLOW_FLOATING
+        }
+    }
+    if ps_active(ps, IT_SCARF_OF_INVISIBILITY, tick) && cfg.items.scarf_invis_enabled && cfg.items.scarf_hide_effect_particles {
+        want_traits = want_traits | marrow.TRAIT_HIDE_EFFECT_PARTICLES
+    }
+    if ps_active(ps, IT_KITTY_SLIPPERS, tick) {
+        if cfg.items.kitty_repel_creepers {
+            want_traits = want_traits | marrow.TRAIT_REPEL_CREEPERS
+        }
+        if cfg.items.kitty_repel_phantoms {
+            want_traits = want_traits | marrow.TRAIT_REPEL_PHANTOMS
+        }
+    }
     let want_fort: i16 = if ps_active(ps, IT_LUCKY_SCARF, tick) { cfg.items.lucky_scarf_fortune.to_i16() } else { 0i16 }
     let want_loot: i16 = if ps_active(ps, IT_SUPERSTITIOUS_HAT, tick) { cfg.items.superstitious_looting.to_i16() } else { 0i16 }
     if want_traits != ps.applied_traits || want_fort != ps.applied_fortune || want_loot != ps.applied_looting || force_cfg {
-        let clr: u32 = (marrow.TRAIT_PIGLIN_SAFE | marrow.TRAIT_WALK_ON_SNOW) & (~want_traits)
+        let clr: u32 = OWNED_TRAIT_MASK & (~want_traits)
         if marrow.WorldWrite.entity_set_traits(eid, want_traits, clr, want_fort, want_loot) {
             ps.applied_traits = want_traits
             ps.applied_fortune = want_fort
@@ -600,35 +754,95 @@ pub fn tick_player(
         }
     }
 
-    // 4. Ticking mob effects (refreshed every 10 ticks, cleared promptly on unequip/toggle-off).
+    // Aqua-Dashers fluid step sound & sprint particles when sprinting across a liquid surface.
+    if aqua_on && on_ground && !in_water && !in_lava {
+        let fst: u32 = marrow.WorldRead.get_block(dim, bx, floor_i32(pos.y - 0.2f64), bz)
+        if fst != 0u32 {
+            let fss: [u32; 1] = [fst]
+            let ffs: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+            if marrow.WorldRead.block_facts(fss, mut ffs) > 0u32 && (ffs[0u64].flags & marrow.BLOCK_FLUID_ANY) != 0u32 {
+                if (tick % 6u64) == 0u64 {
+                    marrow.WorldWrite.play_sound(ht.snd_water_step, 0u64, dim, pos, 0.15f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
+                }
+                let is_lava_blk: bool = (ffs[0u64].flags & marrow.BLOCK_FLUID_LAVA) != 0u32
+                let pt_h: u64 = if is_lava_blk {
+                    if rng_next_u32(mut rng, 3u32) == 0u32 { ht.pt_lava } else { ht.pt_flame }
+                } else {
+                    if rng_next_u32(mut rng, 3u32) == 0u32 { ht.pt_bubble } else { ht.pt_splash }
+                }
+                let ppos: marrow.Vec3d = marrow.Vec3d {
+                    x: pos.x + (rng_f64(mut rng) - 0.5f64) * 0.6f64
+                    y: pos.y + 0.05f64
+                    z: pos.z + (rng_f64(mut rng) - 0.5f64) * 0.6f64
+                }
+                let pdel: marrow.Vec3d = marrow.Vec3d { x: 0.08f64, y: 0.08f64, z: 0.08f64 }
+                let _ = marrow.WorldWrite.spawn_particle(dim, pt_h, ppos, pdel, 0.05f32, 2u32, 0u64, 0u32)
+            }
+        }
+    }
+
+    // 3b. Per-entity wearable stat scalars (all 11 `TRAIT_STAT_*`, auto-synced S2C).
+    let swim_mult: f64 = 1.0f64 + (if ps_active(ps, IT_FLIPPERS, tick) { cfg.items.flippers_swim_speed } else { 0.0f64 })
+    let slip_res: f64 = if ps_active(ps, IT_STEADFAST_SPIKES, tick) { cfg.items.spikes_slip_res } else { 0.0f64 }
+    let has_plastic: bool = ps_active(ps, IT_PLASTIC_DRINKING_HAT, tick)
+    let has_novelty: bool = ps_active(ps, IT_NOVELTY_DRINKING_HAT, tick)
+    let eat_mult: f64 = 1.0f64
+        + (if has_plastic { cfg.items.plastic_eat_speed } else { 0.0f64 })
+        + (if has_novelty { cfg.items.novelty_eat_speed } else { 0.0f64 })
+    let drink_mult: f64 = 1.0f64
+        + (if has_plastic { cfg.items.plastic_drink_speed } else { 0.0f64 })
+        + (if has_novelty { cfg.items.novelty_drink_speed } else { 0.0f64 })
+    let invuln_bonus: f64 = if ps_active(ps, IT_CROSS_NECKLACE, tick) { cfg.items.cross_invuln_ticks } else { 0.0f64 }
+    let vil_rep: f64 = if ps_active(ps, IT_VILLAGER_HAT, tick) { cfg.items.villager_reputation } else { 0.0f64 }
+    let has_angler: bool = ps_active(ps, IT_ANGLERS_HAT, tick)
+    let fish_luck: f64 = if has_angler { cfg.items.anglers_luck.to_f64() } else { 0.0f64 }
+    let fish_lure: f64 = if has_angler { cfg.items.anglers_lure.to_f64() } else { 0.0f64 }
+    let xp_mult: f64 = 1.0f64 + (if ps_active(ps, IT_GOLDEN_HOOK, tick) { cfg.items.golden_hook_xp } else { 0.0f64 })
+    let harvest_tier: f64 = if ps_active(ps, IT_DIGGING_CLAWS, tick) { cfg.items.digging_tier.to_f64() } else { 0.0f64 }
     let want_nvg: bool = ps_active(ps, IT_NIGHT_VISION_GOGGLES, tick) && cfg.items.nvg_strength > 0.0f64
+    let nvg_scale: f64 = if want_nvg { cfg.items.nvg_strength } else { 0.0f64 }
+
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_SWIM_SPEED_MULT, swim_mult, 0.0f64, 16.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_ICE_SLIP_RESISTANCE, slip_res, 0.0f64, 1.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_EATING_SPEED_MULT, eat_mult, 0.05f64, 64.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_DRINKING_SPEED_MULT, drink_mult, 0.05f64, 64.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_BONUS_INVULN_TICKS, invuln_bonus, -20.0f64, 200.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_VILLAGER_REPUTATION, vil_rep, -1000.0f64, 1000.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_FISHING_LUCK, fish_luck, -100.0f64, 100.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_FISHING_LURE, fish_lure, 0.0f64, 20.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_XP_DROP_MULT, xp_mult, 0.0f64, 64.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_BASE_HARVEST_TIER, harvest_tier, 0.0f64, 5.0f64, force_cfg)
+    sync_scalar(mut ps, eid, marrow.TRAIT_STAT_NIGHT_VISION_SCALE, nvg_scale, 0.0f64, 1.0f64, force_cfg)
+
+    // 4. Ticking mob effects (`showParticles = false, showIcon = true`, matching upstream `ArtifactProperties.mobEffect`).
     let want_invis: bool = ps_active(ps, IT_SCARF_OF_INVISIBILITY, tick) && cfg.items.scarf_invis_enabled
     let want_mag: bool = ps_active(ps, IT_UNIVERSAL_ATTRACTOR, tick) && cfg.items.attractor_level > 0i32
     let want_snork: bool = ps_active(ps, IT_SNORKEL, tick) && cfg.items.snorkel_duration > 0i32
     let refresh: bool = (tick % 10u64) == 0u64
+    let icon_only: u8 = marrow.EFFECT_APPLY_SHOW_ICON
 
     if want_nvg && (refresh || (ps.active_eff_mask & EM_NVG) == 0u8) {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_night_vision, 219i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_night_vision, 219i32, 0u8, icon_only)
         ps.active_eff_mask = ps.active_eff_mask | EM_NVG
     } else if !want_nvg && (ps.active_eff_mask & EM_NVG) != 0u8 {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_night_vision, 0i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_night_vision, 0i32, 0u8, 0u8)
         ps.active_eff_mask = ps.active_eff_mask & (~EM_NVG)
     }
 
     if want_invis && (refresh || (ps.active_eff_mask & EM_INVIS) == 0u8) {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_invisibility, 219i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_invisibility, 219i32, 0u8, icon_only)
         ps.active_eff_mask = ps.active_eff_mask | EM_INVIS
     } else if !want_invis && (ps.active_eff_mask & EM_INVIS) != 0u8 {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_invisibility, 0i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_invisibility, 0i32, 0u8, 0u8)
         ps.active_eff_mask = ps.active_eff_mask & (~EM_INVIS)
     }
 
     if want_mag && (refresh || (ps.active_eff_mask & EM_MAGNET) == 0u8) {
         let amp: u8 = (cfg.items.attractor_level - 1i32).to_u8()
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_magnetism, 219i32, amp, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_magnetism, 219i32, amp, icon_only)
         ps.active_eff_mask = ps.active_eff_mask | EM_MAGNET
     } else if !want_mag && (ps.active_eff_mask & EM_MAGNET) != 0u8 {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_magnetism, 0i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_magnetism, 0i32, 0u8, 0u8)
         ps.active_eff_mask = ps.active_eff_mask & (~EM_MAGNET)
     }
 
@@ -636,15 +850,15 @@ pub fn tick_player(
         let eye_in_water: bool = (pv.flags & marrow.PLAYER_FLAG_UNDER_WATER) != 0u32
         if (cfg.items.snorkel_infinite || !eye_in_water) && (refresh || (ps.active_eff_mask & EM_WATER) == 0u8) {
             let dur: i32 = cfg.items.snorkel_duration * 20i32 + 19i32
-            let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_water_breathing, dur, 0u8, false, false)
+            let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_water_breathing, dur, 0u8, icon_only)
             ps.active_eff_mask = ps.active_eff_mask | EM_WATER
         }
     } else if (ps.active_eff_mask & EM_WATER) != 0u8 {
-        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ht.eff_water_breathing, 0i32, 0u8, false, false)
+        let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ht.eff_water_breathing, 0i32, 0u8, 0u8)
         ps.active_eff_mask = ps.active_eff_mask & (~EM_WATER)
     }
 
-    // 5. Antidote Vessel: cap duration of `#artifacts:antidote_vessel_cancellable` effects.
+    // 5. Antidote Vessel: cap or clear non-infinite `#artifacts:antidote_vessel_cancellable` effects.
     if ps_active(ps, IT_ANTIDOTE_VESSEL, tick) && cfg.items.antidote_enabled {
         let max_dur: i32 = cfg.items.antidote_max_duration * 20i32
         let ebuf: [marrow.ActiveEffect; 32] = [marrow.active_effect_empty(); 32]
@@ -654,10 +868,12 @@ pub fn tick_player(
         for ei in 0u64..elim {
             let ef: marrow.ActiveEffect = ebuf[ei]
             if ef.duration_ticks > max_dur && is_antidote_cancellable(ht, ef.effect_hash) {
-                let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ef.effect_hash, 0i32, 0u8, false, true)
-                if max_dur > 0i32 {
+                if max_dur <= 0i32 {
+                    let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ef.effect_hash, 0i32, 0u8, 0u8)
+                } else {
                     let amp: u8 = if ef.amplifier > 255u32 { 255u8 } else { ef.amplifier.to_u8() }
-                    let _ = marrow.WorldWrite.player_effect(pid.to_u64(), ef.effect_hash, max_dur, amp, false, true)
+                    let fl: u8 = marrow.EFFECT_APPLY_SHOW_PARTICLES | marrow.EFFECT_APPLY_SHOW_ICON | marrow.EFFECT_APPLY_REPLACE_SHORTER
+                    let _ = marrow.WorldWrite.entity_effect_ex(pid.to_u64(), ef.effect_hash, max_dur, amp, fl)
                 }
                 cured = true
             }
@@ -681,15 +897,6 @@ pub fn tick_player(
                 let _ = marrow.Net.send_player(pid, ht.net_channel, pkt)
             }
         }
-    }
-
-    // 7. Helium Flamingo `SwimData` charge/deplete/recharge state machine.
-    let fall_d: f32 = marrow.WorldRead.player_fall_distance(pid)
-    let has_flam: bool = ps_has(ps, IT_HELIUM_FLAMINGO)
-    if step_swim_data(mut ps, cfg, on_ground, in_water, in_lava, flying, creative, fall_d, has_flam) {
-        marrow.WorldWrite.play_sound(ht.snd_pop, 0u64, dim, pos, 1.0f32, 1.0f32, wire.SOUND_SRC_PLAYERS)
-        let cd: i32 = if cfg.items.flamingo_cooldown * 20i32 < 5i32 { 5i32 } else { cfg.items.flamingo_cooldown * 20i32 }
-        ps_set_cooldown(mut ps, ht, IT_HELIUM_FLAMINGO, tick, cd)
     }
 
     // Track last food level for Onion Ring (updated at end of tick).
@@ -733,7 +940,7 @@ pub fn handle_double_jump(
     if !ps.can_double_jump { return false }
     let pid: u32 = ps.player_id
     let .Some(pv) = marrow.WorldRead.player_vitals(pid) else { return false }
-    if (pv.flags & (marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_FLYING | marrow.PLAYER_FLAG_DEAD)) != 0u32 {
+    if (pv.flags & (marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_ON_CLIMBABLE | marrow.PLAYER_FLAG_FLYING | marrow.PLAYER_FLAG_DEAD)) != 0u32 {
         return false
     }
     if pv.game_mode == marrow.GAME_MODE_SPECTATOR { return false }

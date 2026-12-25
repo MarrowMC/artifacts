@@ -1,0 +1,7 @@
+{
+  "parent": "artifacts:item/wearable/mimic_bottom",
+  "textures": {
+    "chest": "artifacts:item/mimic_chest_christmas",
+    "particle": "artifacts:item/mimic_chest_christmas"
+  }
+}

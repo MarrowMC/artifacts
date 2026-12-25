@@ -293,6 +293,31 @@ pub fn acc_consume_one(
     prev.item_hash == entry.item_hash && prev.count >= 1u32
 }
 
+/// Attempts to equip one wearable into slot `(slot_name, 0)` via `accessories.api.v1` `ACC_OP_SET_SLOT`.
+/// Returns `false` if `accessories` has no `EntityHolder` for the UUID or the slot is absent.
+pub fn acc_try_equip_item(
+    svc_hash: u64,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    slot_name: str,
+    item_hash: u64,
+) -> bool needs { marrow.Core } {
+    if (uuid_hi == 0u64 && uuid_lo == 0u64) || slot_name.is_empty() || item_hash == 0u64 { return false }
+    if !marrow.Core.service_exists(svc_hash) { return false }
+    let e: AccEntry = acc_entry_empty()
+    e.slot_hash = prim.id_hash_full(slot_name)
+    e.index = 0u32
+    e.cosmetic = false
+    e.visible = true
+    e.item_hash = item_hash
+    e.count = 1u32
+    e.max_stack = 1u16
+    let req: [u8; 64] = acc_encode_set_slot(uuid_hi, uuid_lo, e)
+    let resp: [u8; 128] = [0u8; 128]
+    let n: i64 = marrow.Core.service_call(svc_hash, ACC_OP_SET_SLOT, req, mut resp)
+    n >= 17i64 && resp[0u64] == ACC_API_VERSION && resp[1u64] == ACC_STATUS_OK && resp[2u64] == ACC_KIND_SLOT
+}
+
 /// Registers declarative `AccessorySpec`s (equip sounds + `hide_default_render`) for all 45 wearables.
 pub fn acc_register_all_specs(ht: HashTable) -> u32 needs { marrow.Core } {
     if !marrow.Core.service_exists(ht.svc_accessories) { return 0u32 }

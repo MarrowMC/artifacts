@@ -7,12 +7,16 @@ namespace artifacts
 pub const SAVE_KEY_WORLD: u64 = 0x4152_5449_4641_4354u64
 /// Magic header `"ART1"` (little-endian).
 pub const SAVE_MAGIC: u32 = 0x3154_5241u32
-/// Save format version.
-pub const SAVE_VERSION: u16 = 1u16
+/// Legacy save format version (players + mimics only).
+pub const SAVE_VERSION_V1: u16 = 1u16
+/// Current save format version (players + mimics + naturally equipped mobs).
+pub const SAVE_VERSION: u16 = 2u16
 /// Maximum persisted player records.
 pub const SAVE_MAX_PLAYERS: u64 = 1024u64
 /// Maximum persisted mimic records.
 pub const SAVE_MAX_MIMICS: u64 = 1024u64
+/// Maximum persisted naturally equipped mob records.
+pub const SAVE_MAX_MOB_EQUIPS: u64 = 512u64
 /// Maximum serialized save blob byte length (well below `BMOD_MAX_RESP_BYTES`).
 pub const SAVE_MAX_BYTES: u64 = 49_152u64
 
@@ -42,12 +46,25 @@ pub struct SavedMimic {
     pub facing: u8
 }
 
+/// Persisted naturally spawned mob artifact equipment record (17 bytes).
+@derive(Copy, Eq)
+pub struct SavedMobEquip {
+    /// Mob entity UUID high 64 bits.
+    pub uuid_hi: u64
+    /// Mob entity UUID low 64 bits.
+    pub uuid_lo: u64
+    /// Equipped wearable item index (`4..=48`).
+    pub item_idx: u8
+}
+
 /// Decoded Artifacts world save snapshot.
 pub struct SavedWorld {
     /// Persisted player toggle/charge records.
     pub players: Vec<SavedPlayer>
     /// Persisted mimic dormancy/facing records.
     pub mimics: Vec<SavedMimic>
+    /// Persisted naturally equipped mob records (when `accessories` had no holder for the mob).
+    pub mob_equips: Vec<SavedMobEquip>
 }
 
 @overflow(wrap)
@@ -62,15 +79,17 @@ priv fn fnv1a64(data: [u8]) -> u64 {
     h
 }
 
-/// Encodes `players` and `mimics` into a versioned, checksummed `ART1` byte blob.
-pub fn encode_saved_world(players: [SavedPlayer], mimics: [SavedMimic]) -> Vec<u8> {
+/// Encodes `players`, `mimics`, and `mob_equips` into a versioned, checksummed `ART1` v2 byte blob.
+pub fn encode_saved_world(players: [SavedPlayer], mimics: [SavedMimic], mob_equips: [SavedMobEquip]) -> Vec<u8> {
     let np: u64 = if players.len() > SAVE_MAX_PLAYERS { SAVE_MAX_PLAYERS } else { players.len() }
     let nm: u64 = if mimics.len() > SAVE_MAX_MIMICS { SAVE_MAX_MIMICS } else { mimics.len() }
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(18u64 + np * 20u64 + nm * 18u64)
+    let ne: u64 = if mob_equips.len() > SAVE_MAX_MOB_EQUIPS { SAVE_MAX_MOB_EQUIPS } else { mob_equips.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64 + np * 20u64 + nm * 18u64 + ne * 17u64)
     b.push_u32_le(SAVE_MAGIC)
     b.push_u16_le(SAVE_VERSION)
     b.push_u16_le(np.to_u16())
     b.push_u16_le(nm.to_u16())
+    b.push_u16_le(ne.to_u16())
     for i in 0u64..np {
         let p: SavedPlayer = players[i]
         b.push_u64_le(p.uuid_hi)
@@ -86,6 +105,12 @@ pub fn encode_saved_world(players: [SavedPlayer], mimics: [SavedMimic]) -> Vec<u
         b.push_byte(if m.dormant { 1u8 } else { 0u8 })
         b.push_byte(if m.facing <= 3u8 { m.facing } else { 255u8 })
     }
+    for i in 0u64..ne {
+        let e: SavedMobEquip = mob_equips[i]
+        b.push_u64_le(e.uuid_hi)
+        b.push_u64_le(e.uuid_lo)
+        b.push_byte(e.item_idx)
+    }
     let tag: u64 = fnv1a64(b.view_of())
     b.push_u64_le(tag)
     std.bytes.Bytes.into_vec(move b)
@@ -98,14 +123,18 @@ pub fn decode_saved_world(raw: [u8]) -> Option<SavedWorld> {
     let want_tag: u64 = wire.get_u64_le(raw, body_len)
     if fnv1a64(raw[0u64..body_len]) != want_tag { return .None }
     if wire.get_u32_le(raw, 0u64) != SAVE_MAGIC { return .None }
-    if wire.get_u16_le(raw, 4u64) != SAVE_VERSION { return .None }
+    let ver: u16 = wire.get_u16_le(raw, 4u64)
+    if ver != SAVE_VERSION_V1 && ver != SAVE_VERSION { return .None }
     let np: u64 = wire.get_u16_le(raw, 6u64).to_u64()
     let nm: u64 = wire.get_u16_le(raw, 8u64).to_u64()
-    if np > SAVE_MAX_PLAYERS || nm > SAVE_MAX_MIMICS { return .None }
-    if body_len != 10u64 + np * 20u64 + nm * 18u64 { return .None }
+    let hdr_len: u64 = if ver == SAVE_VERSION { 12u64 } else { 10u64 }
+    if body_len < hdr_len { return .None }
+    let ne: u64 = if ver == SAVE_VERSION { wire.get_u16_le(raw, 10u64).to_u64() } else { 0u64 }
+    if np > SAVE_MAX_PLAYERS || nm > SAVE_MAX_MIMICS || ne > SAVE_MAX_MOB_EQUIPS { return .None }
+    if body_len != hdr_len + np * 20u64 + nm * 18u64 + ne * 17u64 { return .None }
 
     let players: Vec<SavedPlayer> = Vec.with_capacity<SavedPlayer>(np)
-    let pos: u64 = 10u64
+    let pos: u64 = hdr_len
     for _i in 0u64..np {
         let hi: u64 = wire.get_u64_le(raw, pos)
         let lo: u64 = wire.get_u64_le(raw, pos + 8u64)
@@ -126,5 +155,14 @@ pub fn decode_saved_world(raw: [u8]) -> Option<SavedWorld> {
         mimics.push(SavedMimic { uuid_hi: hi, uuid_lo: lo, dormant: db == 1u8, facing: fc })
         pos += 18u64
     }
-    .Some(SavedWorld { players: move players, mimics: move mimics })
+    let mob_equips: Vec<SavedMobEquip> = Vec.with_capacity<SavedMobEquip>(ne)
+    for _i in 0u64..ne {
+        let hi: u64 = wire.get_u64_le(raw, pos)
+        let lo: u64 = wire.get_u64_le(raw, pos + 8u64)
+        let idx: u8 = raw[pos + 16u64]
+        if !item_is_wearable(idx) { return .None }
+        mob_equips.push(SavedMobEquip { uuid_hi: hi, uuid_lo: lo, item_idx: idx })
+        pos += 17u64
+    }
+    .Some(SavedWorld { players: move players, mimics: move mimics, mob_equips: move mob_equips })
 }

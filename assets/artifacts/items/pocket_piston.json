@@ -31,6 +31,34 @@
           "type": "minecraft:model",
           "model": "artifacts:item/wearable/pocket_piston_sr"
         }
+      },
+      {
+        "when": "ewl",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/pocket_piston_ewl"
+        }
+      },
+      {
+        "when": "ewr",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/pocket_piston_ewr"
+        }
+      },
+      {
+        "when": "esl",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/pocket_piston_esl"
+        }
+      },
+      {
+        "when": "esr",
+        "model": {
+          "type": "minecraft:model",
+          "model": "artifacts:item/wearable/pocket_piston_esr"
+        }
       }
     ],
     "fallback": {
