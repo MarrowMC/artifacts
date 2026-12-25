@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-26 v0.0.3
+
+### Highlights
+
+- Widened the `accessories` dependency requirement from `^0.0.1` to `~0.0.1` so Artifacts co-loads with both Accessories `v0.0.1` and `v0.0.2`.
+- Replaced the raw `artifacts.upstream` and `artifacts.wiki` link keys in `marrow.blood` with `Upstream` and `modmenu.wiki` so Mod Menu shows clean, readable link labels.
+- Audited `campsite_count: 40` and all underground campsite placement filters against upstream `ochotonida/artifacts` `15.1.3` and confirmed exact parity (no change needed).
+
+### Compatibility and Metadata
+
+#### Bug fixes
+
+- Changed `Dep { id: "accessories", req: "^0.0.1" }` to `req: "~0.0.1"` in `marrow.blood` (and updated `README.md`), because Marrow's caret rule restricts `^0.0.1` to `0.0.1` only and blocked `accessories` `v0.0.2`.
+- Changed Mod Menu `links` keys in `marrow.blood` from `artifacts.upstream` and `artifacts.wiki` to `Upstream` and `modmenu.wiki` (resolving to `Upstream` and localized `Wiki`).
+
 ## 2026-12-25 v0.0.2
 
 ### Highlights
