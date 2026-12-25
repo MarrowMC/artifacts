@@ -1,6 +1,6 @@
 # Artifacts (Unofficial Marrow Port)
 
-An **unofficial, clean-room Marrow port** of [Artifacts](https://github.com/ochotonida/artifacts) (`15.1.3`, MIT, by Wouter Pauwels / `ochotonida` and contributors) for unmodified vanilla Minecraft `26.4.1`, written in Blood `0.0.22` and integrated with [`MarrowMC/accessories`](https://github.com/MarrowMC/accessories) via `accessories.api.v1`.
+An **unofficial, clean-room Marrow port** of [Artifacts](https://github.com/ochotonida/artifacts) (`15.1.3`, MIT, by Wouter Pauwels / `ochotonida` and contributors) for unmodified vanilla Minecraft `26.4.1`, written in Blood `0.0.23` and integrated with [`MarrowMC/accessories`](https://github.com/MarrowMC/accessories) via `accessories.api.v1`.
 
 Not made by, endorsed by, or affiliated with Wouter Pauwels or the upstream contributors.
 
