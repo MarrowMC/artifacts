@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-25 v0.0.2
+
+### Highlights
+
+- Restored the upstream third-person `Umbrella` display transform to match Marrow's fixed `UPRIGHT_SPEAR_X_ROT` (`MarrowMC/marrow#799`, fixing `#788`).
+- Enabled `include_c_tags: true` in `marrow.blood` (`MarrowMC/marrow#748`) so `#c:ores` and `#c:raw_materials` bundle automatically without passing `--include-c-tags`.
+- Verified against Marrow snapshot `8fa168a6` (`SDK_SCHEMA_HASH = 0x945960E9E3034B77`, including `#796`, `#799`, and `#800`).
+
+### Rendering and Packaging
+
+#### Bug fixes
+
+- Reset `thirdperson_righthand` and `thirdperson_lefthand` in `assets/artifacts/models/item/umbrella_held.json` from the temporary `rotation: [45, 0, 0]` / `translation: [0, 9, 7]` offset back to upstream `rotation: [0, 0, 0]` / `translation: [0, 0, 2]` so the Umbrella stays vertically upright on Marrow `8fa168a6+` (`v0.3.9+`).
+
+#### Improvements
+
+- Declared `include_c_tags: true` in `marrow.blood` for automatic `c:*` convention tag bundling during `marrow fuse`.
+
 ## 2026-12-25 v0.0.1
 
 ### Highlights

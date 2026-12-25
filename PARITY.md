@@ -1,7 +1,7 @@
 # Artifacts 15.1.3 Parity Matrix
 
 - **Upstream:** `ochotonida/artifacts` `15.1.3` (branch `26.1`, commit `4b67278df94e4d3669119f1abb24a1c3a758afe1`, MIT; `26.3` datapack schema reference `14802e85de9f84b0b6b73934b9722971684ec417`)
-- **Target:** Standalone Marrow (`snap-30d416ce`, `marrow 0.3.8`, `SDK_SCHEMA_HASH = 0x001D17BC454B0E6D`, `ABI_SCHEMA_HASH = 0x85489C13272F9C82`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`, co-loaded with `MarrowMC/accessories` `v0.0.1` (`accessories.api.v1`)
+- **Target:** Standalone Marrow (`snap-8fa168a6`, `marrow 0.3.8`, `SDK_SCHEMA_HASH = 0x945960E9E3034B77`, `ABI_SCHEMA_HASH = 0x85489C13272F9C82`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`, co-loaded with `MarrowMC/accessories` `v0.0.1` (`accessories.api.v1`)
 - **Status:** `SHIPPED` (`125/125` `done`, `0` `blocked`, `0` `todo`, `0` stubs)
 
 ## Summary
