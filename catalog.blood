@@ -322,6 +322,24 @@ pub fn item_slot_cat(idx: u8) -> u8 {
     else { SLOT_CAT_NONE }
 }
 
+/// Returns the canonical `accessories` slot name for a `SLOT_CAT_*` code.
+pub fn slot_cat_name(cat: u8) -> str {
+    match cat {
+        1u8 => "hat",
+        2u8 => "necklace",
+        3u8 => "belt",
+        4u8 => "hand",
+        5u8 => "shoes",
+        _ => "",
+    }
+}
+
+/// Returns `true` when `idx` supports optional durability (`1..=48` except single-use `chorus_totem`).
+@budget(max_heap_allocs: 0)
+pub fn item_is_damageable(idx: u8) -> bool {
+    idx >= 1u8 && idx.to_u64() < ITEM_COUNT && idx != IT_CHORUS_TOTEM
+}
+
 /// Returns `true` when `idx` counts as Piglin-safe gold armor while worn.
 @budget(max_heap_allocs: 0)
 pub fn item_is_piglin_loved(idx: u8) -> bool {
@@ -473,6 +491,28 @@ pub struct HashTable {
     pub dmg_mob_attack: u64
     /// `xxh64` of `minecraft:fall` damage type.
     pub dmg_fall: u64
+    /// `xxh64` of `minecraft:player_attack` damage type.
+    pub dmg_player_attack: u64
+    /// `xxh64` of `minecraft:mob_attack_no_aggro` damage type.
+    pub dmg_mob_attack_no_aggro: u64
+    /// `xxh64` of `minecraft:spear` damage type.
+    pub dmg_spear: u64
+    /// `xxh64` of `minecraft:mace_smash` damage type.
+    pub dmg_mace_smash: u64
+    /// `xxh64` of `artifacts:fart` custom `GameEvent`.
+    pub ge_fart: u64
+    /// `xxh64` of `c:ores` convention tag.
+    pub tag_c_ores: u64
+    /// `xxh64` of `c:raw_materials` convention tag.
+    pub tag_c_raw_materials: u64
+    /// `minecraft:splash` particle hash.
+    pub pt_splash: u64
+    /// `minecraft:bubble` particle hash.
+    pub pt_bubble: u64
+    /// `minecraft:lava` particle hash.
+    pub pt_lava: u64
+    /// `minecraft:flame` particle hash.
+    pub pt_flame: u64
     /// Sound hashes.
     pub snd_fart: u64
     /// `artifacts:generic.pop`.
@@ -580,6 +620,17 @@ pub fn hash_table_new() -> HashTable {
         dmg_thorns: prim.id_hash_full("minecraft:thorns")
         dmg_mob_attack: prim.id_hash_full("minecraft:mob_attack")
         dmg_fall: prim.id_hash_full("minecraft:fall")
+        dmg_player_attack: prim.id_hash_full("minecraft:player_attack")
+        dmg_mob_attack_no_aggro: prim.id_hash_full("minecraft:mob_attack_no_aggro")
+        dmg_spear: prim.id_hash_full("minecraft:spear")
+        dmg_mace_smash: prim.id_hash_full("minecraft:mace_smash")
+        ge_fart: prim.id_hash_full("artifacts:fart")
+        tag_c_ores: prim.id_hash_full("c:ores")
+        tag_c_raw_materials: prim.id_hash_full("c:raw_materials")
+        pt_splash: prim.id_hash_full("minecraft:splash")
+        pt_bubble: prim.id_hash_full("minecraft:bubble")
+        pt_lava: prim.id_hash_full("minecraft:lava")
+        pt_flame: prim.id_hash_full("minecraft:flame")
         snd_fart: prim.id_hash_full("artifacts:item.whoopee_cushion.fart")
         snd_pop: prim.id_hash_full("artifacts:generic.pop")
         snd_mimic_open: prim.id_hash_full("artifacts:entity.mimic.open")

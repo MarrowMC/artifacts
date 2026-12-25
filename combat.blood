@@ -1,10 +1,26 @@
 namespace artifacts
 
-// Server-side `HOOK_COMBAT_DAMAGE` dispatch for damage immunities, melee
-// attacker procs, victim retaliation/post-damage effects, hurt sounds, and
-// Mimic projectile deflection.
+// Server-side combat dispatch:
+// - `handle_combat_damage` (`HOOK_COMBAT_DAMAGE`, pre-mitigation, cancellable):
+//   Mimic wake/grounded projectile deflection and player damage immunities using
+//   `WorldRead.combat_damage_extra()` for the true `damage_type_hash`.
+// - `handle_living_damaged` (`.LivingDamaged`, post-mitigation, non-cancellable):
+//   fires right before `setHealth` (after i-frames, shield blocking, armor, magic,
+//   and absorption) for Mimic hurt sound, melee attacker procs (Fire Gauntlet,
+//   Vampiric Glove, Withered Bracelet), victim hurt sounds, Cross Necklace cooldown,
+//   Panic Necklace, Obsidian Skull, and Flame/Shock/Thorn Pendants.
 
-/// Handles one `HOOK_COMBAT_DAMAGE` event.
+/// Returns `true` when `damage_type_hash` belongs to `#artifacts:is_melee`.
+@budget(max_heap_allocs: 0)
+pub fn is_melee_damage_type(ht: HashTable, damage_type_hash: u64) -> bool {
+    damage_type_hash == ht.dmg_player_attack
+        || damage_type_hash == ht.dmg_mob_attack
+        || damage_type_hash == ht.dmg_mob_attack_no_aggro
+        || damage_type_hash == ht.dmg_spear
+        || damage_type_hash == ht.dmg_mace_smash
+}
+
+/// Handles one pre-mitigation `HOOK_COMBAT_DAMAGE` event (immunities and Mimic deflection).
 pub fn handle_combat_damage(
     mut players: Vec<PlayerState>,
     mut mimics: Vec<MimicState>,
@@ -14,57 +30,41 @@ pub fn handle_combat_damage(
     ci: marrow.CombatEventInfo,
     mut rng: Rng,
 ) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    // Ignore `ItemEntity.hurtServer` sub-events (artifacts are already `ITEM_FIREPROOF`).
-    if (ci.flags & marrow.COMBAT_FLAG_ITEM_ENTITY) != 0u32 { return }
+    if (ci.flags & (marrow.COMBAT_FLAG_ITEM_ENTITY | marrow.COMBAT_FLAG_PLAIN_ENTITY)) != 0u32 { return }
     let victim_id: u32 = (ci.target_id & 0xFFFF_FFFFu64).to_u32()
     let attacker_id: u32 = (ci.attacker_id & 0xFFFF_FFFFu64).to_u32()
     let victim_eid: ai.EntityId = ai.EntityId { bits: ci.target_id }
-    let attacker_eid: ai.EntityId = ai.EntityId { bits: ci.attacker_id }
-    let is_direct: bool = (ci.flags & marrow.COMBAT_FLAG_DIRECT) != 0u32
-    let is_proj: bool = (ci.flags & marrow.COMBAT_FLAG_PROJECTILE) != 0u32
-    let is_fire: bool = (ci.flags & marrow.COMBAT_FLAG_IS_FIRE) != 0u32
     let is_fall: bool = (ci.flags & marrow.COMBAT_FLAG_IS_FALL) != 0u32
-    let is_thorns: bool = ci.weapon_hash == ht.dmg_thorns
-    let is_melee: bool = is_direct && !is_proj && !is_thorns && attacker_id != 0u32
+    let dmg_type: u64 = match marrow.WorldRead.combat_damage_extra() {
+        .Some(ex) => if ex.damage_type_hash != 0u64 { ex.damage_type_hash } else { ci.weapon_hash },
+        .None => ci.weapon_hash,
+    }
 
-    // 1. Mimic victim: wake on player hit, deflect grounded non-armor-bypassing projectiles, play hurt sound.
+    // 1. Mimic victim: wake on player hit and deflect grounded non-armor-bypassing projectiles.
     if mimic_find(mimics.view_of(), victim_eid) is .Some(mi) {
-        let m_dim: i32 = 0i32
-        let m_pos: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
-        let has_info: bool = false
-        if marrow.WorldRead.entity_get(victim_eid) is .Some(inf) {
-            m_dim = inf.dim
-            m_pos = inf.pos
-            has_info = true
-        }
         if find_player_idx(players.view_of(), attacker_id).is_some() {
             mimic_wake(mut mimics[mi], attacker_id)
         }
         if mimic_should_deflect_hit(mimics[mi].ticks_in_air, ci.flags) {
-            if has_info {
+            if marrow.WorldRead.entity_get(victim_eid) is .Some(inf) {
                 let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
-                marrow.WorldWrite.play_sound(ht.snd_mimic_hurt, 0u64, m_dim, m_pos, 1.0f32, pitch, 0u16)
+                marrow.WorldWrite.play_sound(ht.snd_mimic_hurt, 0u64, inf.dim, inf.pos, 1.0f32, pitch, 0u16)
             }
             marrow.Core.cancel_event()
             return
         }
-        if has_info && ci.damage_in > 0.0f32 {
-            let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
-            marrow.WorldWrite.play_sound(ht.snd_mimic_hurt, 0u64, m_dim, m_pos, 1.0f32, pitch, 0u16)
-        }
     }
 
-    // 2. Player victim: damage immunities first (cancel before any procs).
-    let v_idx_opt: Option<u64> = find_player_idx(players.view_of(), victim_id)
-    if v_idx_opt is .Some(vi) {
+    // 2. Player victim: damage immunities (cancel before mitigation and procs).
+    if find_player_idx(players.view_of(), victim_id) is .Some(vi) {
         let vps: PlayerState = players[vi]
         // Shock Pendant: lightning immunity.
-        if ci.weapon_hash == ht.dmg_lightning && cfg.items.shock_cancel_lightning && ps_has(vps, IT_SHOCK_PENDANT) {
+        if dmg_type == ht.dmg_lightning && cfg.items.shock_cancel_lightning && ps_has(vps, IT_SHOCK_PENDANT) {
             marrow.Core.cancel_event()
             return
         }
         // Strider Shoes: hot floor / campfire stepping immunity (`#minecraft:burn_from_stepping`).
-        if (ci.weapon_hash == ht.dmg_hot_floor || ci.weapon_hash == ht.dmg_campfire)
+        if (dmg_type == ht.dmg_hot_floor || dmg_type == ht.dmg_campfire)
             && cfg.items.strider_cancel_hot_floor
             && ps_has(vps, IT_STRIDER_SHOES)
         {
@@ -72,7 +72,7 @@ pub fn handle_combat_damage(
             return
         }
         // Warp Drive: ender pearl landing damage immunity.
-        if ci.weapon_hash == ht.dmg_ender_pearl && cfg.items.warp_nullify_damage && ps_has(vps, IT_WARP_DRIVE) {
+        if dmg_type == ht.dmg_ender_pearl && cfg.items.warp_nullify_damage && ps_has(vps, IT_WARP_DRIVE) {
             marrow.Core.cancel_event()
             return
         }
@@ -86,31 +86,58 @@ pub fn handle_combat_damage(
             }
         }
     }
+}
 
-    if ci.damage_in <= 0.0f32 { return }
+/// Handles one post-mitigation `.LivingDamaged` event (after i-frames, shield, armor, and absorption).
+pub fn handle_living_damaged(
+    mut players: Vec<PlayerState>,
+    mut mimics: Vec<MimicState>,
+    ht: HashTable,
+    cfg: Config,
+    tick: u64,
+    ev: marrow.LivingDamagedEvent,
+    mut rng: Rng,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if ev.damage <= 0.0f32 && ev.post_mitigation <= 0.0f32 { return }
+    let victim_id: u32 = (ev.victim.bits & 0xFFFF_FFFFu64).to_u32()
+    let attacker_id: u32 = (ev.attacker.bits & 0xFFFF_FFFFu64).to_u32()
+    let is_proj: bool = (ev.flags & marrow.COMBAT_FLAG_PROJECTILE) != 0u32
+    let is_fire: bool = (ev.flags & marrow.COMBAT_FLAG_IS_FIRE) != 0u32
+    let is_thorns: bool = ev.damage_type_hash == ht.dmg_thorns
+    let is_melee: bool = attacker_id != 0u32
+        && attacker_id != victim_id
+        && !is_proj
+        && !is_thorns
+        && is_melee_damage_type(ht, ev.damage_type_hash)
 
-    // 3. Player attacker melee procs: Fire Gauntlet, Vampiric Glove, Withered Bracelet.
-    if is_melee && attacker_id != victim_id {
+    // 1. Mimic victim: play custom hurt sound on confirmed non-lethal damage (death plays `mimic.death`).
+    if mimic_find(mimics.view_of(), ev.victim) is .Some(mi) {
+        if find_player_idx(players.view_of(), attacker_id).is_some() {
+            mimic_wake(mut mimics[mi], attacker_id)
+        }
+        if ev.health_before - ev.post_mitigation > 0.0f32 {
+            if marrow.WorldRead.entity_get(ev.victim) is .Some(inf) {
+                let pitch: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
+                marrow.WorldWrite.play_sound(ht.snd_mimic_hurt, 0u64, inf.dim, inf.pos, 1.0f32, pitch, 0u16)
+            }
+        }
+    }
+
+    // 2. Player attacker melee procs: Fire Gauntlet, Vampiric Glove, Withered Bracelet.
+    if is_melee {
         if find_player_idx(players.view_of(), attacker_id) is .Some(ai_idx) {
-            // Fire Gauntlet
             if ps_active(players[ai_idx], IT_FIRE_GAUNTLET, tick) && cfg.items.fire_gauntlet_duration > 0.0f64 {
                 let fire_ticks: i32 = (cfg.items.fire_gauntlet_duration * 20.0f64).to_i32()
                 if fire_ticks > 0i32 {
-                    let _ = marrow.WorldWrite.entity_set_fire(victim_eid, fire_ticks)
+                    let _ = marrow.WorldWrite.entity_set_fire(ev.victim, fire_ticks)
                 }
             }
-            // Vampiric Glove
-            if ps_active(players[ai_idx], IT_VAMPIRIC_GLOVE, tick) {
-                let target_hp: f32 = match marrow.WorldRead.entity_get(victim_eid) {
-                    .Some(inf) => inf.health,
-                    .None => ci.damage_in,
-                }
-                let heal: f32 = compute_vampiric_heal(ci.damage_in, target_hp, cfg.items.vampiric_ratio, cfg.items.vampiric_max_heal)
+            if ps_active(players[ai_idx], IT_VAMPIRIC_GLOVE, tick) && ev.damage > 0.0f32 {
+                let heal: f32 = compute_vampiric_heal(ev.damage, ev.health_before, cfg.items.vampiric_ratio, cfg.items.vampiric_max_heal)
                 if heal > 0.0f32 && rng_f64(mut rng) < cfg.items.vampiric_chance {
                     let _ = marrow.WorldWrite.player_heal(attacker_id, heal)
                 }
             }
-            // Withered Bracelet
             if ps_active(players[ai_idx], IT_WITHERED_BRACELET, tick)
                 && cfg.items.withered_level > 0i32
                 && cfg.items.withered_duration > 0i32
@@ -118,7 +145,8 @@ pub fn handle_combat_damage(
             {
                 let dur: i32 = cfg.items.withered_duration * 20i32 + 19i32
                 let amp: u8 = (cfg.items.withered_level - 1i32).to_u8()
-                let _ = marrow.WorldWrite.player_effect(ci.target_id, ht.eff_wither, dur, amp, false, true)
+                let fl: u8 = marrow.EFFECT_APPLY_SHOW_PARTICLES | marrow.EFFECT_APPLY_SHOW_ICON
+                let _ = marrow.WorldWrite.entity_effect_ex(ev.victim.bits, ht.eff_wither, dur, amp, fl)
                 if cfg.items.withered_cooldown > 0i32 {
                     ps_set_cooldown(mut players[ai_idx], ht, IT_WITHERED_BRACELET, tick, cfg.items.withered_cooldown * 20i32)
                 }
@@ -126,17 +154,13 @@ pub fn handle_combat_damage(
         }
     }
 
-    // 4. Player victim post-damage effects, retaliation, and hurt sounds.
-    if v_idx_opt is .Some(vi) {
-        if marrow.WorldRead.player_vitals(victim_id) is .Some(pv) {
-            if (pv.flags & marrow.PLAYER_FLAG_INVULNERABLE) != 0u32 && (ci.flags & marrow.COMBAT_FLAG_BYPASSES_INVULN) == 0u32 {
-                return
-            }
-        }
+    // 3. Player victim post-damage effects, retaliation, and hurt sounds.
+    if find_player_idx(players.view_of(), victim_id) is .Some(vi) {
         let v_dim: i32 = marrow.WorldRead.player_dim(victim_id)
         let v_pos: marrow.Vec3d = marrow.WorldRead.player_pos(victim_id)
+        let vis_fl: u8 = marrow.EFFECT_APPLY_SHOW_PARTICLES | marrow.EFFECT_APPLY_SHOW_ICON
 
-        // Bunny Hoppers & Kitty Slippers bonus hurt sounds (even when cosmetic/on cooldown, matching upstream).
+        // Bunny Hoppers & Kitty Slippers bonus hurt sounds (even when on cooldown, matching upstream).
         if ps_has(players[vi], IT_BUNNY_HOPPERS) && cfg.items.bunny_modify_hurt_sounds {
             let p: f32 = 0.8f32 + rng_f32(mut rng) * 0.4f32
             marrow.WorldWrite.play_sound(ht.snd_rabbit_hurt, 0u64, v_dim, v_pos, 1.0f32, p, wire.SOUND_SRC_PLAYERS)
@@ -146,28 +170,29 @@ pub fn handle_combat_damage(
             marrow.WorldWrite.play_sound(ht.snd_cat_hurt, 0u64, v_dim, v_pos, 1.0f32, p, wire.SOUND_SRC_PLAYERS)
         }
 
-        // Cross Necklace cooldown (bonus `invulnerableTime` awaits GAP-ART-01).
+        // Cross Necklace cooldown (`TRAIT_STAT_BONUS_INVULN_TICKS` still applies at `hurtServer` tail for this hit,
+        // then clears on the next server tick while on cooldown).
         if ps_active(players[vi], IT_CROSS_NECKLACE, tick) && cfg.items.cross_invuln_ticks > 0.0f64 && cfg.items.cross_cooldown > 0i32 {
             ps_set_cooldown(mut players[vi], ht, IT_CROSS_NECKLACE, tick, cfg.items.cross_cooldown * 20i32)
         }
 
-        // Panic Necklace: Speed on any damage.
+        // Panic Necklace: Speed on confirmed damage.
         if ps_active(players[vi], IT_PANIC_NECKLACE, tick)
             && cfg.items.panic_speed_level > 0i32
             && cfg.items.panic_speed_duration > 0i32
         {
             let dur: i32 = cfg.items.panic_speed_duration * 20i32 + 19i32
             let amp: u8 = (cfg.items.panic_speed_level - 1i32).to_u8()
-            let _ = marrow.WorldWrite.player_effect(victim_id.to_u64(), ht.eff_speed, dur, amp, false, true)
+            let _ = marrow.WorldWrite.entity_effect_ex(victim_id.to_u64(), ht.eff_speed, dur, amp, vis_fl)
             if cfg.items.panic_cooldown > 0i32 {
                 ps_set_cooldown(mut players[vi], ht, IT_PANIC_NECKLACE, tick, cfg.items.panic_cooldown * 20i32)
             }
         }
 
-        // Obsidian Skull: Fire Resistance on fire damage.
+        // Obsidian Skull: Fire Resistance on confirmed fire damage.
         if is_fire && ps_active(players[vi], IT_OBSIDIAN_SKULL, tick) && cfg.items.obsidian_duration > 0i32 {
             let dur: i32 = cfg.items.obsidian_duration * 20i32 + 19i32
-            let _ = marrow.WorldWrite.player_effect(victim_id.to_u64(), ht.eff_fire_resistance, dur, 0u8, false, true)
+            let _ = marrow.WorldWrite.entity_effect_ex(victim_id.to_u64(), ht.eff_fire_resistance, dur, 0u8, vis_fl)
             if cfg.items.obsidian_cooldown > 0i32 {
                 ps_set_cooldown(mut players[vi], ht, IT_OBSIDIAN_SKULL, tick, cfg.items.obsidian_cooldown * 20i32)
             }
@@ -175,24 +200,22 @@ pub fn handle_combat_damage(
 
         // Retaliation pendants (never trigger against self or recursive thorns).
         if attacker_id != 0u32 && attacker_id != victim_id && !is_thorns {
-            // Flame Pendant
             if ps_active(players[vi], IT_FLAME_PENDANT, tick)
                 && cfg.items.flame_duration > 0i32
                 && rng_f64(mut rng) < cfg.items.flame_chance
             {
                 let ft: i32 = cfg.items.flame_duration * 20i32
-                if marrow.WorldWrite.entity_set_fire(attacker_eid, ft) {
+                if marrow.WorldWrite.entity_set_fire(ev.attacker, ft) {
                     if cfg.items.flame_grant_fire_res {
-                        let _ = marrow.WorldWrite.player_effect(victim_id.to_u64(), ht.eff_fire_resistance, ft, 0u8, false, false)
+                        let _ = marrow.WorldWrite.entity_effect_ex(victim_id.to_u64(), ht.eff_fire_resistance, ft, 0u8, marrow.EFFECT_APPLY_SHOW_ICON)
                     }
                     if cfg.items.flame_cooldown > 0i32 {
                         ps_set_cooldown(mut players[vi], ht, IT_FLAME_PENDANT, tick, cfg.items.flame_cooldown * 20i32)
                     }
                 }
             }
-            // Shock Pendant
             if ps_active(players[vi], IT_SHOCK_PENDANT, tick) && rng_f64(mut rng) < cfg.items.shock_chance {
-                if marrow.WorldRead.entity_get(attacker_eid) is .Some(ainf) {
+                if marrow.WorldRead.entity_get(ev.attacker) is .Some(ainf) {
                     let ax: i32 = floor_i32(ainf.pos.x)
                     let ay: i32 = floor_i32(ainf.pos.y)
                     let az: i32 = floor_i32(ainf.pos.z)
@@ -205,7 +228,6 @@ pub fn handle_combat_damage(
                     }
                 }
             }
-            // Thorn Pendant
             if ps_active(players[vi], IT_THORN_PENDANT, tick)
                 && cfg.items.thorn_max_damage > 0i32
                 && rng_f64(mut rng) < cfg.items.thorn_chance
@@ -217,7 +239,7 @@ pub fn handle_combat_damage(
                 }
                 let dmg: i32 = rng_range_i32(mut rng, lo, cfg.items.thorn_max_damage)
                 if dmg > 0i32 {
-                    let _ = marrow.WorldWrite.apply_damage(attacker_eid, ht.dmg_thorns, dmg.to_f32(), victim_eid)
+                    let _ = marrow.WorldWrite.apply_damage(ev.attacker, ht.dmg_thorns, dmg.to_f32(), ev.victim)
                     if cfg.items.thorn_cooldown > 0i32 {
                         ps_set_cooldown(mut players[vi], ht, IT_THORN_PENDANT, tick, cfg.items.thorn_cooldown * 20i32)
                     }

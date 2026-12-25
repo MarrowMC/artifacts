@@ -30,6 +30,12 @@ pub struct GeneralConfig {
     pub campsite_allow_light_sources: bool
     /// Replace full campsites with a single chest or mimic.
     pub campsite_minimalist: bool
+    /// Enable optional artifact durability (`false` by default, matching upstream).
+    pub can_be_damaged: bool
+    /// Clamp damaged artifacts at 1 durability remaining instead of breaking (`true` by default).
+    pub indestructible: bool
+    /// Default `max_damage` applied when `can_be_damaged` is enabled (`256`).
+    pub default_max_damage: i32
     /// Allow Mending/Unbreaking when optional durability is enabled.
     pub allow_durability_enchantments: bool
     /// Enable Accessories integration (always `true` by default on Marrow).
@@ -290,6 +296,9 @@ pub fn config_default() -> Config {
             campsite_use_modded_chests: true
             campsite_allow_light_sources: true
             campsite_minimalist: false
+            can_be_damaged: false
+            indestructible: true
+            default_max_damage: 256i32
             allow_durability_enchantments: false
             enable_accessories_compat: true
         }
@@ -423,6 +432,7 @@ pub fn config_sanitize(c: Config) -> Config {
         out.general.campsite_max_y = out.general.campsite_min_y
     }
     out.general.campsite_mimic_chance = clamp_f64(out.general.campsite_mimic_chance, 0.0f64, 1.0f64, 0.3f64)
+    out.general.default_max_damage = clamp_i32(out.general.default_max_damage, 1i32, 32767i32)
     out.client.cooldown_overlay_offset = clamp_i32(out.client.cooldown_overlay_offset, -400i32, 400i32)
     out.client.helium_flamingo_overlay_offset = clamp_i32(out.client.helium_flamingo_overlay_offset, -200i32, 200i32)
 
@@ -623,6 +633,9 @@ pub fn config_load() -> Config needs { marrow.Save } {
     c.general.campsite_use_modded_chests = cfg_bool("general.campsite.useModdedChests", c.general.campsite_use_modded_chests)
     c.general.campsite_allow_light_sources = cfg_bool("general.campsite.allowLightSources", c.general.campsite_allow_light_sources)
     c.general.campsite_minimalist = cfg_bool("general.campsite.minimalistCampsites", c.general.campsite_minimalist)
+    c.general.can_be_damaged = cfg_bool("general.durability.canBeDamaged", c.general.can_be_damaged)
+    c.general.indestructible = cfg_bool("general.durability.indestructible", c.general.indestructible)
+    c.general.default_max_damage = cfg_i32("general.durability.maxDamage", c.general.default_max_damage)
     c.general.allow_durability_enchantments = cfg_bool("general.durability.allowDurabilityEnchantments", c.general.allow_durability_enchantments)
     c.general.enable_accessories_compat = cfg_bool("general.slots.enableAccessoriesCompat", c.general.enable_accessories_compat)
 
@@ -758,6 +771,9 @@ pub fn config_save(raw: Config) needs { marrow.Save } {
     put_bool("general.campsite.useModdedChests", c.general.campsite_use_modded_chests)
     put_bool("general.campsite.allowLightSources", c.general.campsite_allow_light_sources)
     put_bool("general.campsite.minimalistCampsites", c.general.campsite_minimalist)
+    put_bool("general.durability.canBeDamaged", c.general.can_be_damaged)
+    put_bool("general.durability.indestructible", c.general.indestructible)
+    put_i32("general.durability.maxDamage", c.general.default_max_damage)
     put_bool("general.durability.allowDurabilityEnchantments", c.general.allow_durability_enchantments)
     put_bool("general.slots.enableAccessoriesCompat", c.general.enable_accessories_compat)
 

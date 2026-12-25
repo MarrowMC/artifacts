@@ -34,6 +34,10 @@ pub const S2C_OPEN_CONFIG: u8 = 3u8
 pub const S2C_PLAY_SOUND: u8 = 4u8
 /// S2C: notify client of a tracked entity `(entity_id, uuid_hi, uuid_lo)` for 3D wearable sync.
 pub const S2C_TRACK_ENTITY: u8 = 5u8
+/// S2C: track/update/untrack a live `artifacts:mimic` entity's `ticks_in_air` for 3D jaw animation.
+pub const S2C_MIMIC_STATE: u8 = 6u8
+/// S2C: sync a naturally spawned mob's equipped artifact (`item_idx == ITEM_NONE` clears).
+pub const S2C_MOB_EQUIP: u8 = 7u8
 
 /// Maximum cooldown entries carried in one `S2C_PLAYER_STATE` packet.
 pub const MAX_SYNC_COOLDOWNS: u64 = 16u64
@@ -80,6 +84,10 @@ pub enum S2cPacket {
     PlaySound { pub sound_hash: u64, pub volume: f32, pub pitch: f32 }
     /// Track (`started = true`) or untrack (`started = false`) a living entity for 3D wearables.
     TrackEntity { pub started: bool, pub entity_id: u32, pub uuid_hi: u64, pub uuid_lo: u64 }
+    /// Track/update (`started = true`) or untrack (`started = false`) a Mimic's airborne jaw animation.
+    MimicState { pub started: bool, pub entity_id: u32, pub ticks_in_air: u16 }
+    /// Sync a naturally spawned mob's artifact item index (`ITEM_NONE` clears).
+    MobEquip { pub entity_id: u32, pub item_idx: u8 }
 }
 
 /// Encodes `C2S_DOUBLE_JUMP` (2 bytes).
@@ -192,6 +200,29 @@ pub fn encode_s2c_track_entity(started: bool, entity_id: u32, uuid_hi: u64, uuid
     buf
 }
 
+/// Encodes `S2C_MIMIC_STATE` (9 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_mimic_state(started: bool, entity_id: u32, ticks_in_air: u16) -> [u8; 9] {
+    let buf: [u8; 9] = [0u8; 9]
+    buf[0u64] = NET_VERSION
+    buf[1u64] = S2C_MIMIC_STATE
+    buf[2u64] = if started { 1u8 } else { 0u8 }
+    wire.put_u32_le(mut buf, 3u64, entity_id)
+    wire.put_u16_le(mut buf, 7u64, ticks_in_air)
+    buf
+}
+
+/// Encodes `S2C_MOB_EQUIP` (7 bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_s2c_mob_equip(entity_id: u32, item_idx: u8) -> [u8; 7] {
+    let buf: [u8; 7] = [0u8; 7]
+    buf[0u64] = NET_VERSION
+    buf[1u64] = S2C_MOB_EQUIP
+    wire.put_u32_le(mut buf, 2u64, entity_id)
+    buf[6u64] = item_idx
+    buf
+}
+
 /// Strictly decodes an S2C packet.
 pub fn decode_s2c(raw: [u8]) -> Option<S2cPacket> {
     if raw.len() < 2u64 || raw.len() > NET_MAX_BYTES { return .None }
@@ -248,6 +279,21 @@ pub fn decode_s2c(raw: [u8]) -> Option<S2cPacket> {
             uuid_hi: wire.get_u64_le(raw, 7u64)
             uuid_lo: wire.get_u64_le(raw, 15u64)
         })
+    } else if tag == S2C_MIMIC_STATE {
+        if raw.len() != 9u64 || raw[2u64] > 1u8 { return .None }
+        let eid: u32 = wire.get_u32_le(raw, 3u64)
+        if eid == 0u32 { return .None }
+        .Some(.MimicState {
+            started: raw[2u64] == 1u8
+            entity_id: eid
+            ticks_in_air: wire.get_u16_le(raw, 7u64)
+        })
+    } else if tag == S2C_MOB_EQUIP {
+        if raw.len() != 7u64 { return .None }
+        let eid: u32 = wire.get_u32_le(raw, 2u64)
+        let idx: u8 = raw[6u64]
+        if eid == 0u32 || (idx != ITEM_NONE && !item_is_wearable(idx)) { return .None }
+        .Some(.MobEquip { entity_id: eid, item_idx: idx })
     } else {
         .None
     }

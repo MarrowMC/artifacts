@@ -16,6 +16,23 @@ pub struct TrackedWearer {
     pub is_player: bool
     /// `true` when this entity's last submitted attachment list was non-empty.
     pub had_attachments: bool
+    /// Optional artifact equipped on a naturally spawned mob (`ITEM_NONE` when none).
+    pub mob_item_idx: u8
+    /// Last observed `PLAYER_FLAG_SWINGING` (triggers immediate Pocket Piston rebuild).
+    pub was_swinging: bool
+}
+
+/// Client-side tracked `artifacts:mimic` entity for 2-part animated 3D rendering.
+@derive(Copy, Eq)
+pub struct ClientMimic {
+    /// Minecraft numeric entity ID.
+    pub entity_id: u32
+    /// Synced consecutive airborne ticks (drives jaw opening).
+    pub ticks_in_air: u16
+    /// `true` when attachments need to be re-submitted to `Gpu.entity_attachments_set`.
+    pub dirty: bool
+    /// `true` when the last submitted attachment list was non-empty.
+    pub had_attachments: bool
 }
 
 /// Resident per-mod state (stored inside `marrow.state_claim<std.Box<LiveState>>`).
@@ -46,8 +63,12 @@ pub struct LiveState {
     pub mimics: Vec<MimicState>
     /// Persisted Mimic dormancy/facing records waiting to match loaded entities.
     pub saved_mimics: Vec<SavedMimic>
-    /// Ring of recent player block breaks for Pickaxe Heater loot attribution.
-    pub recent_breaks: Vec<RecentBreak>
+    /// Persisted naturally equipped mob records (when `accessories` had no holder for the mob).
+    pub mob_equips: Vec<SavedMobEquip>
+    /// `cfg_rev` last applied via `apply_item_default_components` (`0` = pending).
+    pub applied_item_cfg_rev: u64
+    /// Whether `can_be_damaged` was enabled on the last `apply_item_default_components` call.
+    pub applied_can_be_damaged: bool
     /// Reusable scratch buffer for `accessories.api.v1` `GET_EQUIPPED`.
     pub scratch_entries: Vec<AccEntry>
     /// Reusable scratch buffer for client 3D wearable attachments.
@@ -66,6 +87,8 @@ pub struct LiveState {
     pub client_render_dirty: bool
     /// Tracked entities for client 3D wearable rendering.
     pub client_wearers: Vec<TrackedWearer>
+    /// Tracked Mimics for client 3D `Mc264MobRenderer` attachment rendering.
+    pub client_mimics: Vec<ClientMimic>
     /// Entity IDs pending `Gpu.entity_attachments_clear`.
     pub client_clear_eids: Vec<u32>
     /// Synced local-player disabled-toggle bitmask.
@@ -112,7 +135,9 @@ pub fn live_state_new() -> LiveState {
         saved_players: []
         mimics: []
         saved_mimics: []
-        recent_breaks: []
+        mob_equips: []
+        applied_item_cfg_rev: 0u64
+        applied_can_be_damaged: false
         scratch_entries: Vec.with_capacity<AccEntry>(16u64)
         scratch_atts: Vec.with_capacity<marrow.EntityAttachment>(16u64)
         save_load_failed: false
@@ -121,6 +146,7 @@ pub fn live_state_new() -> LiveState {
         wearable_metas: wearable_meta_cache_new()
         client_render_dirty: true
         client_wearers: []
+        client_mimics: []
         client_clear_eids: []
         client_disabled_toggles: 0u8
         client_equipped_mask: 0u64
@@ -151,6 +177,7 @@ priv fn clear_client_state(mut st: LiveState) {
     st.cfg_screen.want_cancel = false
     st.pending_open_config_ticks = 0u8
     st.client_wearers.clear()
+    st.client_mimics.clear()
     st.client_clear_eids.clear()
     st.client_cooldowns.clear()
     st.client_disabled_toggles = 0u8
@@ -243,7 +270,7 @@ priv fn save_world_now(mut st: LiveState) needs { marrow.Save } {
             sm.push(SavedMimic { uuid_hi: m.uuid_hi, uuid_lo: m.uuid_lo, dormant: m.dormant, facing: m.facing })
         }
     }
-    let blob: Vec<u8> = encode_saved_world(st.saved_players.view_of(), sm.view_of())
+    let blob: Vec<u8> = encode_saved_world(st.saved_players.view_of(), sm.view_of(), st.mob_equips.view_of())
     if marrow.Save.save_blob(SAVE_KEY_WORLD, blob.view_of()) {
         st.save_dirty = false
     }
@@ -279,7 +306,7 @@ priv fn remember_client_wearer(mut st: LiveState, eid: u32, hi: u64, lo: u64, is
         }
     }
     if st.client_wearers.len() < 256u64 {
-        st.client_wearers.push(TrackedWearer { entity_id: eid, uuid_hi: hi, uuid_lo: lo, is_player, had_attachments: false })
+        st.client_wearers.push(TrackedWearer { entity_id: eid, uuid_hi: hi, uuid_lo: lo, is_player, had_attachments: false, mob_item_idx: ITEM_NONE, was_swinging: false })
     }
 }
 
@@ -297,6 +324,63 @@ priv fn forget_client_wearer(mut st: LiveState, eid: u32) {
         }
         i += 1u64
     }
+}
+
+priv fn set_client_mob_equip(mut st: LiveState, eid: u32, item_idx: u8) {
+    if eid == 0u32 { return }
+    for i in 0u64..st.client_wearers.len() {
+        if st.client_wearers[i].entity_id == eid {
+            st.client_wearers[i].mob_item_idx = item_idx
+            st.client_render_dirty = true
+            return
+        }
+    }
+    if item_idx != ITEM_NONE && st.client_wearers.len() < 256u64 {
+        st.client_wearers.push(TrackedWearer { entity_id: eid, uuid_hi: 0u64, uuid_lo: 0u64, is_player: false, had_attachments: false, mob_item_idx: item_idx, was_swinging: false })
+        st.client_render_dirty = true
+    }
+}
+
+priv fn upsert_client_mimic(mut st: LiveState, eid: u32, ticks_in_air: u16) {
+    if eid == 0u32 { return }
+    for i in 0u64..st.client_mimics.len() {
+        if st.client_mimics[i].entity_id == eid {
+            if st.client_mimics[i].ticks_in_air != ticks_in_air || !st.client_mimics[i].had_attachments {
+                st.client_mimics[i].ticks_in_air = ticks_in_air
+                st.client_mimics[i].dirty = true
+            }
+            return
+        }
+    }
+    if st.client_mimics.len() < 256u64 {
+        st.client_mimics.push(ClientMimic { entity_id: eid, ticks_in_air, dirty: true, had_attachments: false })
+    }
+}
+
+priv fn forget_client_mimic(mut st: LiveState, eid: u32) {
+    let i: u64 = 0u64
+    while i < st.client_mimics.len() {
+        if st.client_mimics[i].entity_id == eid {
+            if st.client_mimics[i].had_attachments && st.client_clear_eids.len() < 256u64 {
+                st.client_clear_eids.push(eid)
+            }
+            let last: u64 = st.client_mimics.len() - 1u64
+            if i != last { st.client_mimics[i] = st.client_mimics[last] }
+            let _ = try st.client_mimics.pop()
+            return
+        }
+        i += 1u64
+    }
+}
+
+priv fn find_mob_equip_idx(list: [SavedMobEquip], hi: u64, lo: u64) -> Option<u64> {
+    if hi == 0u64 && lo == 0u64 { return .None }
+    for i in 0u64..list.len() {
+        if list[i].uuid_hi == hi && list[i].uuid_lo == lo {
+            return .Some(i)
+        }
+    }
+    .None
 }
 
 // ---------------------------------------------------------------------------
@@ -337,6 +421,7 @@ pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if (ev.flags & marrow.EV_FLAG_DATAPACK_RELOAD) != 0u32 {
         sl[0u64].specs_registered = false
+        sl[0u64].applied_item_cfg_rev = 0u64
     }
 }
 
@@ -350,7 +435,9 @@ pub fn on_world_load() needs { marrow.Core, marrow.Save, marrow.WorldRead } {
     sl[0u64].saved_players.clear()
     sl[0u64].mimics.clear()
     sl[0u64].saved_mimics.clear()
-    sl[0u64].recent_breaks.clear()
+    sl[0u64].mob_equips.clear()
+    sl[0u64].applied_item_cfg_rev = 0u64
+    sl[0u64].applied_can_be_damaged = false
     sl[0u64].specs_registered = false
     sl[0u64].save_load_failed = false
     sl[0u64].save_dirty = false
@@ -370,6 +457,7 @@ pub fn on_world_load() needs { marrow.Core, marrow.Save, marrow.WorldRead } {
     } else if decode_saved_world(buf[0u64..n.to_u64()]) is .Some(sw) {
         sl[0u64].saved_players = sw.players
         sl[0u64].saved_mimics = sw.mimics
+        sl[0u64].mob_equips = sw.mob_equips
     } else {
         sl[0u64].save_load_failed = true
         marrow.Core.log(.Warn, "[Artifacts] Corrupt ART1 save blob ($n B); refusing to overwrite")
@@ -441,6 +529,23 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let cfg: Config = sl[0u64].config
     let cfg_rev: u64 = sl[0u64].cfg_rev
 
+    let item_sig: u64 = (1u64 << 63u64)
+        | (if cfg.items.umbrella_is_shield { 1u64 } else { 0u64 })
+        | (if cfg.items.chorus_totem_enabled { 2u64 } else { 0u64 })
+        | (if cfg.general.can_be_damaged { 4u64 } else { 0u64 })
+        | (if cfg.general.indestructible { 8u64 } else { 0u64 })
+        | ((clamp_i32(cfg.general.default_max_damage, 1i32, 32767i32).to_u64()) << 8u64)
+    if sl[0u64].applied_item_cfg_rev != item_sig {
+        let reset_first: bool = sl[0u64].applied_item_cfg_rev != 0u64
+        let had_dur: bool = sl[0u64].applied_can_be_damaged
+        let (u_ok, c_ok) = apply_item_default_components(ht, cfg, reset_first, had_dur)
+        sl[0u64].applied_item_cfg_rev = item_sig
+        sl[0u64].applied_can_be_damaged = cfg.general.can_be_damaged
+        let cbd: bool = cfg.general.can_be_damaged
+        let ind: bool = cfg.general.indestructible
+        marrow.Core.log(.Info, "[Artifacts] Applied default item components: umbrella=$u_ok chorus_totem=$c_ok can_be_damaged=$cbd indestructible=$ind")
+    }
+
     for i in 0u64..plim {
         let pid: u32 = pbuf[i]
         if pid == 0u32 { continue }
@@ -452,32 +557,39 @@ pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         sl[0u64].players[pi] = ps
     }
 
-    // Tick live Mimics and prune dead ones.
+    // Tick live Mimics, sync jaw `ticks_in_air` to nearby watchers, and prune dead ones.
     let mi: u64 = 0u64
     while mi < sl[0u64].mimics.len() {
         let m: MimicState = sl[0u64].mimics[mi]
+        let prev_air: i32 = m.ticks_in_air
         let alive: bool = mimic_tick_one(mut m, ht, tick, pbuf[0u64..plim], mut sl[0u64].rng)
         if alive {
+            if m.ticks_in_air != prev_air && ai.EntityId.gen(m.entity) == 1u32 {
+                let eid_u32: u32 = (m.entity.bits & 0xFFFF_FFFFu64).to_u32()
+                if eid_u32 != 0u32 {
+                    let air_u16: u16 = clamp_i32(m.ticks_in_air, 0i32, 65535i32).to_u16()
+                    let pkt: [u8; 9] = encode_s2c_mimic_state(true, eid_u32, air_u16)
+                    if marrow.WorldRead.entity_get(m.entity) is .Some(minf) {
+                        for pi in 0u64..plim {
+                            let pid: u32 = pbuf[pi]
+                            if pid != 0u32 && marrow.WorldRead.player_dim(pid) == minf.dim {
+                                let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+                                let dx: f64 = pp.x - minf.pos.x
+                                let dz: f64 = pp.z - minf.pos.z
+                                if dx * dx + dz * dz <= 16384.0f64 {
+                                    let _ = marrow.Net.send_player(pid, ht.net_channel, pkt)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             sl[0u64].mimics[mi] = m
             mi += 1u64
         } else {
             let last: u64 = sl[0u64].mimics.len() - 1u64
             if mi != last { sl[0u64].mimics[mi] = sl[0u64].mimics[last] }
             let _ = try sl[0u64].mimics.pop()
-        }
-    }
-
-    // Prune stale `recent_breaks` older than 2 ticks.
-    if !sl[0u64].recent_breaks.is_empty() {
-        let bi: u64 = 0u64
-        while bi < sl[0u64].recent_breaks.len() {
-            if tick > sl[0u64].recent_breaks[bi].tick + 2u64 {
-                let last: u64 = sl[0u64].recent_breaks.len() - 1u64
-                if bi != last { sl[0u64].recent_breaks[bi] = sl[0u64].recent_breaks[last] }
-                let _ = try sl[0u64].recent_breaks.pop()
-            } else {
-                bi += 1u64
-            }
         }
     }
 
@@ -496,19 +608,22 @@ pub fn on_effect_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     let amp: i32 = (ev.flags & 0xFFu32).to_i32()
     let eid_u32: u32 = if ev.player_id != 0u32 { ev.player_id } else { (ev.block_hash & 0xFFFF_FFFFu64).to_u32() }
     let target_eid: ai.EntityId = if ev.block_hash != 0u64 { ai.EntityId { bits: ev.block_hash } } else { live_entity_id(eid_u32) }
-    if find_player_idx(sl[0u64].players.view_of(), eid_u32).is_some() {
+    if find_player_idx(sl[0u64].players.view_of(), eid_u32) is .Some(pi) {
         let pos: marrow.Vec3d = marrow.WorldRead.player_pos(eid_u32)
         let dim: i32 = marrow.WorldRead.player_dim(eid_u32)
-        let _ = apply_magnetism_tick(sl[0u64].ht, dim, pos, amp)
+        let uhi: u64 = sl[0u64].players[pi].uuid_hi
+        let ulo: u64 = sl[0u64].players[pi].uuid_lo
+        let _ = apply_magnetism_tick(sl[0u64].ht, dim, pos, amp, uhi, ulo)
     } else if marrow.WorldRead.entity_get(target_eid) is .Some(inf) {
-        let _ = apply_magnetism_tick(sl[0u64].ht, inf.dim, inf.pos, amp)
+        let (uhi, ulo) = marrow.WorldRead.entity_uuid(target_eid) ?? (0u64, 0u64)
+        let _ = apply_magnetism_tick(sl[0u64].ht, inf.dim, inf.pos, amp, uhi, ulo)
     } else {
         let pos: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() + 0.5f64, y: ev.y.to_f64(), z: ev.z.to_f64() + 0.5f64 }
-        let _ = apply_magnetism_tick(sl[0u64].ht, ev.dim, pos, amp)
+        let _ = apply_magnetism_tick(sl[0u64].ht, ev.dim, pos, amp, 0u64, 0u64)
     }
 }
 
-/// Dispatches damage immunities, melee procs, retaliation, hurt sounds, and Mimic deflection.
+/// Dispatches pre-mitigation damage immunities and Mimic grounded projectile deflection.
 pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
@@ -518,6 +633,17 @@ pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWri
     let cfg: Config = sl[0u64].config
     let tick: u64 = sl[0u64].server_tick
     st_on_combat(mut sl[0u64], ht, cfg, tick, ci)
+}
+
+/// Dispatches post-mitigation melee procs, retaliation pendants, cooldowns, and hurt sounds.
+pub fn on_living_damaged(ev: marrow.LivingDamagedEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+    let ht: HashTable = sl[0u64].ht
+    let cfg: Config = sl[0u64].config
+    let tick: u64 = sl[0u64].server_tick
+    st_on_living_damaged(mut sl[0u64], ht, cfg, tick, ev)
 }
 
 /// Handles `Chorus Totem` death protection, Mimic death XP/sound, and player respawn refresh.
@@ -555,8 +681,34 @@ pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
                 let p: f32 = 0.8f32 + rng_f32(mut sl[0u64].rng) * 0.4f32
                 marrow.WorldWrite.play_sound(sl[0u64].ht.snd_mimic_death, 0u64, ev.dim, ev.pos, 1.0f32, p, 0u16)
                 let atk_id: u32 = (ev.attacker_id.bits & 0xFFFF_FFFFu64).to_u32()
-                if find_player_idx(sl[0u64].players.view_of(), atk_id).is_some() {
-                    let _ = marrow.WorldWrite.spawn_xp_orb(ev.dim, ev.pos, MIMIC_XP_REWARD)
+                if find_player_idx(sl[0u64].players.view_of(), atk_id) is .Some(api) {
+                    let xp: i32 = if ps_active(sl[0u64].players[api], IT_GOLDEN_HOOK, sl[0u64].server_tick) {
+                        std.f64.floor(MIMIC_XP_REWARD.to_f64() * (1.0f64 + sl[0u64].config.items.golden_hook_xp) + 0.5f64).to_i32()
+                    } else {
+                        MIMIC_XP_REWARD
+                    }
+                    if xp > 0i32 {
+                        let _ = marrow.WorldWrite.spawn_xp_orb(ev.dim, ev.pos, xp)
+                    }
+                }
+            }
+        } else if !is_player && !sl[0u64].mob_equips.is_empty() {
+            if marrow.WorldRead.entity_uuid(ev.entity_id) is .Some((uhi, ulo)) {
+                if find_mob_equip_idx(sl[0u64].mob_equips.view_of(), uhi, ulo) is .Some(ei) {
+                    let idx: u8 = sl[0u64].mob_equips[ei].item_idx
+                    let last: u64 = sl[0u64].mob_equips.len() - 1u64
+                    if ei != last { sl[0u64].mob_equips[ei] = sl[0u64].mob_equips[last] }
+                    let _ = try sl[0u64].mob_equips.pop()
+                    sl[0u64].save_dirty = true
+                    if item_is_wearable(idx) {
+                        let sh: marrow.StackHandle = marrow.StackHandle {
+                            key: resource.key_from_bits(sl[0u64].ht.items[idx.to_u64()])
+                            amount: 1i64
+                            aux_val: 0u64
+                        }
+                        let vel: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.15f64, z: 0.0f64 }
+                        let _ = marrow.WorldWrite.drop_item_ex(ev.dim, ev.pos, vel, sh, 10i32)
+                    }
                 }
             }
         }
@@ -578,6 +730,7 @@ pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
         sl[0u64].players[pi].applied_traits = 0u32
         sl[0u64].players[pi].applied_fortune = 0i16
         sl[0u64].players[pi].applied_looting = 0i16
+        sl[0u64].players[pi].applied_scalars = default_trait_scalars()
         sl[0u64].players[pi].active_eff_mask = 0u8
         sl[0u64].players[pi].swim_flying = false
         sl[0u64].players[pi].swim_charge = 1.0f64
@@ -625,10 +778,7 @@ pub fn on_entity_event() needs { marrow.Core, marrow.WorldRead, marrow.Data } {
                     break
                 }
             }
-            let ms: MimicState = mimic_state_new(eid, dormant, facing)
-            ms.uuid_hi = hi
-            ms.uuid_lo = lo
-            sl[0u64].mimics.push(ms)
+            let _ = mimic_register_or_upgrade(mut sl[0u64].mimics, eid, hi, lo, dormant, facing)
         }
     } else if kind == marrow.ENTITY_EVENT_REMOVED {
         if mimic_find(sl[0u64].mimics.view_of(), eid) is .Some(mi) {
@@ -639,31 +789,79 @@ pub fn on_entity_event() needs { marrow.Core, marrow.WorldRead, marrow.Data } {
     }
 }
 
-/// Discovers `/summon artifacts:mimic` instances and notifies watchers of tracked living entities for 3D wearables.
+/// Handles `SPAWN_KIND_FINALIZE`: registers newly spawned Mimics and rolls natural-spawn mob artifact equipment.
+pub fn on_entity_spawn() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
+    let .Some(ev) = marrow.WorldRead.entity_spawn_event() else { return }
+    if ev.kind != marrow.SPAWN_KIND_FINALIZE { return }
+    let eid: ai.EntityId = marrow.spawn_event_entity_id(ev)
+    if ai.EntityId.is_null(eid) { return }
+    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
+    defer marrow.state_release<std.Box<LiveState>>(move lease)
+    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
+
+    if ev.entity_type_hash == sl[0u64].ht.ent_mimic {
+        let (hi, lo) = marrow.WorldRead.entity_uuid(eid) ?? (0u64, 0u64)
+        let _ = mimic_register_or_upgrade(mut sl[0u64].mimics, eid, hi, lo, false, 255u8)
+        return
+    }
+
+    if ev.reason != marrow.SPAWN_REASON_NATURAL { return }
+    let chance: f64 = sl[0u64].config.general.entity_equipment_chance
+    if chance <= 0.0f64 || rng_f64(mut sl[0u64].rng) >= chance { return }
+    let cfg: Config = sl[0u64].config
+    let idx: u8 = roll_mob_equipment(cfg, ev.entity_type_hash, mut sl[0u64].rng)
+    if idx == ITEM_NONE || !item_is_wearable(idx) { return }
+    let .Some((hi, lo)) = marrow.WorldRead.entity_uuid(eid) else { return }
+    if hi == 0u64 && lo == 0u64 { return }
+    let slot_nm: str = slot_cat_name(item_slot_cat(idx))
+    let ih: u64 = sl[0u64].ht.items[idx.to_u64()]
+    if !acc_try_equip_item(sl[0u64].ht.svc_accessories, hi, lo, slot_nm, ih) {
+        if find_mob_equip_idx(sl[0u64].mob_equips.view_of(), hi, lo).is_none()
+            && sl[0u64].mob_equips.len() < SAVE_MAX_MOB_EQUIPS
+        {
+            sl[0u64].mob_equips.push(SavedMobEquip { uuid_hi: hi, uuid_lo: lo, item_idx: idx })
+            sl[0u64].save_dirty = true
+            marrow.Save.mark_dirty()
+        }
+    }
+}
+
+/// Discovers spawned `artifacts:mimic` instances and notifies watchers of tracked Mimics and living wearers.
 pub fn on_entity_track(ev: marrow.EntityTrackEvent) needs { marrow.Core, marrow.Net } {
     if !ev.is_living || ev.watcher_player_id == 0u32 { return }
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
     defer marrow.state_release<std.Box<LiveState>>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
-    if ev.started && ev.entity_type_hash == sl[0u64].ht.ent_mimic {
-        if mimic_find(sl[0u64].mimics.view_of(), ev.entity).is_none() && sl[0u64].mimics.len() < MAX_LIVE_MIMICS {
-            let ms: MimicState = mimic_state_new(ev.entity, false, 255u8)
-            ms.uuid_hi = ev.uuid_hi
-            ms.uuid_lo = ev.uuid_lo
-            sl[0u64].mimics.push(ms)
+    let eid_u32: u32 = (ev.entity.bits & 0xFFFF_FFFFu64).to_u32()
+    if ev.entity_type_hash == sl[0u64].ht.ent_mimic {
+        let air: u16 = 0u16
+        if ev.started {
+            if mimic_register_or_upgrade(mut sl[0u64].mimics, ev.entity, ev.uuid_hi, ev.uuid_lo, false, 255u8) is .Some(mi) {
+                air = clamp_i32(sl[0u64].mimics[mi].ticks_in_air, 0i32, 65535i32).to_u16()
+            }
+        }
+        if eid_u32 != 0u32 {
+            let mpkt: [u8; 9] = encode_s2c_mimic_state(ev.started, eid_u32, air)
+            let _ = marrow.Net.send_player(ev.watcher_player_id, sl[0u64].ht.net_channel, mpkt)
         }
         return
     }
-    let eid_u32: u32 = (ev.entity.bits & 0xFFFF_FFFFu64).to_u32()
     if eid_u32 != 0u32 && (ev.uuid_hi != 0u64 || ev.uuid_lo != 0u64) {
         let pkt: [u8; 23] = encode_s2c_track_entity(ev.started, eid_u32, ev.uuid_hi, ev.uuid_lo)
         let _ = marrow.Net.send_player(ev.watcher_player_id, sl[0u64].ht.net_channel, pkt)
+        if ev.started {
+            if find_mob_equip_idx(sl[0u64].mob_equips.view_of(), ev.uuid_hi, ev.uuid_lo) is .Some(ei) {
+                let epkt: [u8; 7] = encode_s2c_mob_equip(eid_u32, sl[0u64].mob_equips[ei].item_idx)
+                let _ = marrow.Net.send_player(ev.watcher_player_id, sl[0u64].ht.net_channel, epkt)
+            }
+        }
     }
 }
 
-/// Handles `EV_FLAG_ITEM_FINISH_USE` (Everlasting Beef/Steak, Onion Ring, Rooted Boots)
-/// and plain `use`/`useOn` (`mimic_spawn_egg`, `Warp Drive` Ender Pearl).
-pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+/// Handles `EV_FLAG_ITEM_FINISH_USE` (Everlasting Beef/Steak, Onion Ring, Rooted Boots),
+/// broken-artifact use blocking, and `Warp Drive` Ender Pearl throws.
+/// (`artifacts:mimic_spawn_egg` is a real vanilla `SpawnEggItem` via `MSEG`.)
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.player_id == 0u32 || ev.item_hash == 0u64 { return }
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
@@ -684,36 +882,12 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     // Strictly guard plain `use`/`useOn` against all `EV_FLAG_ITEM_*` sub-event flags.
     if !marrow.event_is_plain_item_use(ev) { return }
 
-    // 1. Mimic Spawn Egg `useOn` (face 0..=5).
-    if ev.item_hash == ht.items[IT_MIMIC_SPAWN_EGG.to_u64()] && ev.face <= 5u8 {
-        let (sx, sy, sz) = offset_face(ev.x, ev.y, ev.z, ev.face)
-        let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
-        let eid: ai.EntityId = mimic_spawn(mut sl[0u64].mimics, ht, ev.dim, pos, false, 255u8)
-        if eid.bits != 0u64 {
-            let creative: bool = match marrow.WorldRead.player_vitals(ev.player_id) {
-                .Some(pv) => pv.game_mode == marrow.GAME_MODE_CREATIVE,
-                .None => false,
-            }
-            if !creative {
-                let slot: u16 = if ev.hand == 1u8 {
-                    40u16
-                } else {
-                    let sel: u32 = marrow.WorldRead.player_selected_slot(ev.player_id.to_u64())
-                    if sel < 9u32 { sel.to_u16() } else { 0u16 }
-                }
-                let cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(ev.player_id, slot)
-                if cur.amount >= 1i64 && cur.key.bits == ev.item_hash {
-                    let next: marrow.StackHandle = marrow.StackHandle {
-                        key: if cur.amount > 1i64 { cur.key } else { resource.key_empty() }
-                        amount: cur.amount - 1i64
-                        aux_val: if cur.amount > 1i64 { cur.aux_val } else { 0u64 }
-                    }
-                    let _ = marrow.WorldWrite.set_player_slot(ev.player_id, slot, next)
-                }
-            }
-            let _ = marrow.WorldWrite.player_award_stat(ev.player_id, marrow.STAT_ITEM_USED, ev.item_hash, 1i32)
-            marrow.Core.cancel_event()
-        }
+    // 1. Disable blocking/eating on broken indestructible artifacts (1 durability remaining).
+    let idx: u8 = catalog_find(ht, ev.item_hash)
+    if (idx == IT_UMBRELLA || idx == IT_EVERLASTING_BEEF || idx == IT_ETERNAL_STEAK || idx == IT_ONION_RING)
+        && is_stack_broken(ev.item_hash, ev.meta_id)
+    {
+        marrow.Core.cancel_event()
         return
     }
 
@@ -726,63 +900,18 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
     }
 }
 
-/// Spawns a Mimic when a dispenser fires `artifacts:mimic_spawn_egg`.
-pub fn on_dispense(ev: marrow.DispenseEvent) needs { marrow.Core, marrow.WorldWrite, marrow.Data } {
-    if ev.is_dropper || ev.count == 0u32 || ev.meta_id == marrow.META_ID_INVALID { return }
-    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
-    defer marrow.state_release<std.Box<LiveState>>(move lease)
-    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
-    if ev.item_hash != sl[0u64].ht.items[IT_MIMIC_SPAWN_EGG.to_u64()] { return }
-    let (sx, sy, sz) = offset_face(ev.x, ev.y, ev.z, ev.facing)
-    let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
-    let ht: HashTable = sl[0u64].ht
-    let eid: ai.EntityId = mimic_spawn(mut sl[0u64].mimics, ht, ev.dim, pos, false, 255u8)
-    if eid.bits != 0u64 {
-        let rem: u32 = ev.count - 1u32
-        let _ = marrow.WorldWrite.dispense_set_result(if rem > 0u32 { ev.item_hash } else { 0u64 }, if rem > 0u32 { ev.meta_id } else { 0u32 }, rem)
-        marrow.Core.cancel_event()
-    }
-}
-
-/// Records the breaking player for `Pickaxe Heater` attribution inside `HOOK_LOOT_MODIFY`.
-pub fn on_block_break() needs { marrow.Core } {
-    let ev: marrow.EventContext = marrow.Core.event_context()
-    if ev.player_id == 0u32 { return }
-    let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
-    defer marrow.state_release<std.Box<LiveState>>(move lease)
-    let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
-    if !is_raw_ore_block(sl[0u64].ht, ev.block_hash) { return }
-    if sl[0u64].recent_breaks.len() >= 64u64 {
-        sl[0u64].recent_breaks.clear()
-    }
-    sl[0u64].recent_breaks.push(RecentBreak {
-        dim: ev.dim, x: ev.x, y: ev.y, z: ev.z,
-        player_id: ev.player_id,
-        tick: sl[0u64].server_tick,
-    })
-}
-
 /// Applies all 30 chest, 5 archaeology, 2 entity, mimic, campsite, and Pickaxe Heater loot edits.
-pub fn on_loot_modify() needs { marrow.Core, marrow.WorldWrite } {
+pub fn on_loot_modify() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     let .Some(info) = marrow.WorldWrite.loot_info() else { return }
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
     defer marrow.state_release<std.Box<LiveState>>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
     let breaker_heater: bool = false
-    if (info.flags & (marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN)) == (marrow.LOOT_FLAG_HAS_BLOCK | marrow.LOOT_FLAG_HAS_ORIGIN)
-        && is_raw_ore_block(sl[0u64].ht, info.block_hash)
-    {
-        let bx: i32 = floor_i32(info.origin_x)
-        let by: i32 = floor_i32(info.origin_y)
-        let bz: i32 = floor_i32(info.origin_z)
-        let tick: u64 = sl[0u64].server_tick
-        for i in 0u64..sl[0u64].recent_breaks.len() {
-            let rb: RecentBreak = sl[0u64].recent_breaks[i]
-            if rb.dim == info.dim && rb.x == bx && rb.y == by && rb.z == bz && tick <= rb.tick + 2u64 {
-                if find_player_idx(sl[0u64].players.view_of(), rb.player_id) is .Some(pi) {
-                    breaker_heater = ps_active(sl[0u64].players[pi], IT_PICKAXE_HEATER, tick)
-                }
-                break
+    if (info.flags & marrow.LOOT_FLAG_HAS_BLOCK) != 0u32 {
+        if marrow.WorldWrite.loot_actors() is .Some(actors) {
+            let pid: u32 = (actors.this_entity.bits & 0xFFFF_FFFFu64).to_u32()
+            if find_player_idx(sl[0u64].players.view_of(), pid) is .Some(pi) {
+                breaker_heater = ps_active(sl[0u64].players[pi], IT_PICKAXE_HEATER, sl[0u64].server_tick)
             }
         }
     }
@@ -807,6 +936,11 @@ pub fn on_chunk_gen() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, 
     let n: u32 = try_generate_campsites_in_chunk(mut sl[0u64].mimics, ht, cfg, seed, ev.dim, ev.cx, ev.cz)
     if n > 0u32 {
         sl[0u64].campsites_placed += n
+        if sl[0u64].campsites_placed <= 8u32 {
+            let cx: i32 = ev.cx
+            let cz: i32 = ev.cz
+            marrow.Core.log(.Info, "[Artifacts] Placed $n campsite(s) in chunk ($cx, $cz)")
+        }
     }
 }
 
@@ -849,6 +983,11 @@ pub fn on_net_c2s() needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.Wo
                             if (pv.flags & (marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_FLYING | marrow.PLAYER_FLAG_FALL_FLYING | marrow.PLAYER_FLAG_DEAD)) == 0u32 {
                                 ps.swim_flying = true
                                 ps.sync_dirty = true
+                                let nt: u32 = ps.applied_traits | marrow.TRAIT_SWIM_IN_AIR
+                                if marrow.WorldWrite.entity_set_traits(live_entity_id(sender_id), nt, 0u32, ps.applied_fortune, ps.applied_looting) {
+                                    ps.applied_traits = nt
+                                }
+
                             }
                         }
                     }
@@ -873,8 +1012,8 @@ pub fn on_net_c2s() needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.Wo
     }
 }
 
-/// Handles `/artifacts`, `/artifacts config`, and `/artifacts toggle <ability>` on the server.
-pub fn on_command_exec() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+/// Handles `/artifacts`, `/artifacts config`, `/artifacts campsite` (op), and `/artifacts toggle <ability>`.
+pub fn on_command_exec() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
     let ev: marrow.CommandEvent = marrow.current_command_event()
     let raw: str = ev.text.trim()
     let t: str = if raw.starts_with("/") { raw[1u64..raw.len()].clone() } else { raw }
@@ -895,6 +1034,24 @@ pub fn on_command_exec() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
             let pkt: [u8; 2] = encode_s2c_open_config()
             let _ = marrow.Net.send_player(target_pid, sl[0u64].ht.net_channel, pkt)
         }
+        return
+    }
+    if t == "artifacts campsite" && target_pid != 0u32 {
+        if ev.sender_id != 0u32 && marrow.WorldRead.player_perm_level(ev.sender_id) < 2u8 {
+            return
+        }
+        let dim: i32 = marrow.WorldRead.player_dim(target_pid)
+        let pos: marrow.Vec3d = marrow.WorldRead.player_pos(target_pid)
+        let ox: i32 = floor_i32(pos.x)
+        let oy: i32 = floor_i32(pos.y)
+        let oz: i32 = floor_i32(pos.z)
+        let ht: HashTable = sl[0u64].ht
+        let cfg: Config = sl[0u64].config
+        let rng_loc: Rng = sl[0u64].rng
+        place_campsite_at(mut sl[0u64].mimics, ht, cfg, dim, ox, oy, oz, mut rng_loc)
+        sl[0u64].rng = rng_loc
+        sl[0u64].campsites_placed += 1u32
+        marrow.Core.log(.Info, "[Artifacts] Placed campsite at ($ox, $oy, $oz)")
         return
     }
     if t.starts_with("artifacts toggle ") && target_pid != 0u32 {
@@ -1030,6 +1187,16 @@ pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
                     forget_client_wearer(mut sl[0u64], entity_id)
                 }
             },
+            .MimicState { started, entity_id, ticks_in_air } => {
+                if started {
+                    upsert_client_mimic(mut sl[0u64], entity_id, ticks_in_air)
+                } else {
+                    forget_client_mimic(mut sl[0u64], entity_id)
+                }
+            },
+            .MobEquip { entity_id, item_idx } => {
+                set_client_mob_equip(mut sl[0u64], entity_id, item_idx)
+            },
         }
     }
 }
@@ -1084,13 +1251,25 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Wor
             sl[0u64].cli_prev_toggle[ti] = down
         }
 
-        if marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) is .Some(pv) {
+        let local_pv: Option<marrow.PlayerVitals> = match marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) {
+            .Some(v) => .Some(v),
+            .None => {
+                let lp: [u32; 2] = [0u32; 2]
+                if marrow.WorldRead.player_list(mut lp) == 1u32 && lp[0u64] != 0u32 {
+                    marrow.WorldRead.player_vitals(lp[0u64])
+                } else {
+                    .None
+                }
+            },
+        }
+        if local_pv is .Some(pv) {
             let on_ground: bool = (pv.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32
+            let on_climbable: bool = (pv.flags & marrow.PLAYER_FLAG_ON_CLIMBABLE) != 0u32
             let in_water: bool = (pv.flags & marrow.PLAYER_FLAG_IN_WATER) != 0u32
             let flying: bool = (pv.flags & marrow.PLAYER_FLAG_FLYING) != 0u32
             let jump_down: bool = marrow.Input.action_down(marrow.ACTION_JUMP)
             let has_sinking: bool = (sl[0u64].client_equipped_mask & item_bit(IT_CHARM_OF_SINKING)) != 0u64
-            if on_ground && (!in_water || has_sinking) {
+            if (on_ground || on_climbable) && (!in_water || has_sinking) {
                 sl[0u64].cli_released_jump = false
                 sl[0u64].cli_can_double_jump = true
             } else if !jump_down {
@@ -1104,8 +1283,12 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Wor
             }
 
             // Helium Flamingo activate key (falls back to Sprint when unbound, matching upstream).
-            let flam_down: bool = marrow.Input.keybind_down(keybind_hash(KB_HELIUM_FLAMINGO))
-                || (!on_ground && marrow.Input.action_down(marrow.ACTION_SPRINT))
+            let kb_flam: bool = marrow.Input.keybind_down(keybind_hash(KB_HELIUM_FLAMINGO))
+            let sp_flam: bool = !on_ground && (
+                marrow.Input.action_down(marrow.ACTION_SPRINT)
+                || (!sl[0u64].client_swim_flying && (pv.flags & marrow.PLAYER_FLAG_SPRINTING) != 0u32)
+            )
+            let flam_down: bool = kb_flam || sp_flam
             if flam_down && !sl[0u64].cli_prev_flamingo && !on_ground && !flying
                 && (sl[0u64].client_equipped_mask & item_bit(IT_HELIUM_FLAMINGO)) != 0u64
             {
@@ -1135,55 +1318,128 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.Wor
         }
     }
 
-    // Rebuild 3D wearable attachments when dirty or every 4 ticks (drives scarf/cloud/warp animation).
-    if sl[0u64].client_render_dirty || (ctick % 4u64) == 0u64 {
+    // Check if any tracked player's swing state changed (immediate Pocket Piston extension).
+    if !sl[0u64].client_render_dirty {
+        for wi in 0u64..sl[0u64].client_wearers.len() {
+            if sl[0u64].client_wearers[wi].is_player {
+                let sw: bool = match marrow.WorldRead.player_vitals(sl[0u64].client_wearers[wi].entity_id) {
+                    .Some(pv) => (pv.flags & marrow.PLAYER_FLAG_SWINGING) != 0u32,
+                    .None => false,
+                }
+                if sw != sl[0u64].client_wearers[wi].was_swinging {
+                    sl[0u64].client_render_dirty = true
+                    break
+                }
+            }
+        }
+    }
+
+    // Lazily intern the 26 shared `custom_model_data` patches whenever any wearer or Mimic is tracked.
+    let need_metas: bool = !sl[0u64].client_wearers.is_empty() || !sl[0u64].client_mimics.is_empty()
+    let has_dirty_mimic: bool = false
+    for mi in 0u64..sl[0u64].client_mimics.len() {
+        if sl[0u64].client_mimics[mi].dirty { has_dirty_mimic = true; break }
+    }
+    let need_wearers: bool = sl[0u64].client_render_dirty || (ctick % 4u64) == 0u64
+    if need_metas && (need_wearers || has_dirty_mimic) {
         let was_ready: bool = sl[0u64].wearable_metas.ready
-        let metas_ok: bool = !sl[0u64].client_wearers.is_empty() && ensure_wearable_metas(mut sl[0u64].wearable_metas)
+        let metas_ok: bool = ensure_wearable_metas(mut sl[0u64].wearable_metas)
         if metas_ok && !was_ready {
             let wid0: u32 = sl[0u64].wearable_metas.ids[0u64]
-            marrow.Core.log(.Info, "[Artifacts] Interned $PART_META_COUNT 3D wearable custom_model_data patches (w=$wid0)")
+            marrow.Core.log(.Info, "[Artifacts] Interned $PART_META_COUNT 3D wearable/mimic custom_model_data patches (w=$wid0)")
         }
         if metas_ok {
-            sl[0u64].client_render_dirty = false
             let ht: HashTable = sl[0u64].ht
-            let cfg: Config = sl[0u64].config
             let cache: WearableMetaCache = sl[0u64].wearable_metas
-            for wi in 0u64..sl[0u64].client_wearers.len() {
-                let tw: TrackedWearer = sl[0u64].client_wearers[wi]
-                let eid: ai.EntityId = live_entity_id(tw.entity_id)
-                let ok: bool = acc_query_equipped(ht.svc_accessories, tw.uuid_hi, tw.uuid_lo, true, mut sl[0u64].scratch_entries)
-                if !ok {
-                    if tw.had_attachments {
-                        let _ = marrow.Gpu.entity_attachments_clear(eid)
-                        sl[0u64].client_wearers[wi].had_attachments = false
+
+            // 1. Update tracked Mimic 2-part animated attachments (every tick when dirty).
+            for mi in 0u64..sl[0u64].client_mimics.len() {
+                let cm: ClientMimic = sl[0u64].client_mimics[mi]
+                if !cm.dirty && (ctick % 10u64) != 0u64 { continue }
+                let is_pl_id: bool = false
+                for wi in 0u64..sl[0u64].client_wearers.len() {
+                    if sl[0u64].client_wearers[wi].is_player && sl[0u64].client_wearers[wi].entity_id == cm.entity_id {
+                        is_pl_id = true
+                        break
                     }
-                    continue
                 }
+                if is_pl_id { continue }
+                let eid: ai.EntityId = live_entity_id(cm.entity_id)
                 let is_invis: bool = match marrow.WorldRead.entity_get(eid) {
                     .Some(inf) => (inf.flags & marrow.ENTITY_FLAG_INVISIBLE) != 0u32,
                     .None => false,
                 }
-                let has_boots: bool = if tw.is_player {
-                    marrow.WorldRead.player_slot_get(tw.entity_id, 36u16).amount > 0i64
+                if is_invis {
+                    if cm.had_attachments {
+                        let _ = marrow.Gpu.entity_attachments_clear(eid)
+                        sl[0u64].client_mimics[mi].had_attachments = false
+                    }
+                    sl[0u64].client_mimics[mi].dirty = false
                 } else {
-                    false
+                    let matts: [marrow.EntityAttachment; 2] = build_mimic_attachments(ht, cache, cm.ticks_in_air)
+                    if marrow.Gpu.entity_attachments_set(eid, matts) {
+                        sl[0u64].client_mimics[mi].had_attachments = true
+                        sl[0u64].client_mimics[mi].dirty = false
+                    }
                 }
-                let left_h: bool = if tw.is_player {
-                    match marrow.WorldRead.player_vitals(tw.entity_id) {
-                        .Some(pv) => (pv.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32,
+            }
+
+            // 2. Rebuild 3D wearable attachments when dirty or every 4 ticks (scarf/cloud/warp animation).
+            if need_wearers {
+                sl[0u64].client_render_dirty = false
+                let cfg: Config = sl[0u64].config
+                for wi in 0u64..sl[0u64].client_wearers.len() {
+                    let tw: TrackedWearer = sl[0u64].client_wearers[wi]
+                    let eid: ai.EntityId = live_entity_id(tw.entity_id)
+                    let ok: bool = acc_query_equipped(ht.svc_accessories, tw.uuid_hi, tw.uuid_lo, true, mut sl[0u64].scratch_entries)
+                    if !ok {
+                        sl[0u64].scratch_entries.clear()
+                    }
+                    if !tw.is_player && tw.mob_item_idx != ITEM_NONE && item_is_wearable(tw.mob_item_idx) {
+                        let me: AccEntry = acc_entry_empty()
+                        me.slot_hash = prim.id_hash_full(slot_cat_name(item_slot_cat(tw.mob_item_idx)))
+                        me.item_hash = ht.items[tw.mob_item_idx.to_u64()]
+                        me.count = 1u32
+                        me.visible = true
+                        sl[0u64].scratch_entries.push(me)
+                    }
+                    if sl[0u64].scratch_entries.is_empty() {
+                        if tw.had_attachments {
+                            let _ = marrow.Gpu.entity_attachments_clear(eid)
+                            sl[0u64].client_wearers[wi].had_attachments = false
+                        }
+                        continue
+                    }
+                    let is_invis: bool = match marrow.WorldRead.entity_get(eid) {
+                        .Some(inf) => (inf.flags & marrow.ENTITY_FLAG_INVISIBLE) != 0u32,
                         .None => false,
                     }
-                } else {
-                    false
-                }
-                st_build_atts(mut sl[0u64], ht, cache, cfg, tw.is_player, is_invis, has_boots, left_h, ctick)
-                if sl[0u64].scratch_atts.is_empty() {
-                    if tw.had_attachments {
-                        let _ = marrow.Gpu.entity_attachments_clear(eid)
-                        sl[0u64].client_wearers[wi].had_attachments = false
+                    let has_boots: bool = if tw.is_player {
+                        marrow.WorldRead.player_slot_get(tw.entity_id, 36u16).amount > 0i64
+                    } else {
+                        false
                     }
-                } else if marrow.Gpu.entity_attachments_set(eid, sl[0u64].scratch_atts.view_of()) {
-                    sl[0u64].client_wearers[wi].had_attachments = true
+                    let (left_h, swinging) = if tw.is_player {
+                        match marrow.WorldRead.player_vitals(tw.entity_id) {
+                            .Some(pv) => (
+                                (pv.flags & marrow.PLAYER_FLAG_LEFT_HANDED) != 0u32,
+                                (pv.flags & marrow.PLAYER_FLAG_SWINGING) != 0u32,
+                            ),
+                            .None => (false, false),
+                        }
+                    } else {
+                        (false, false)
+                    }
+                    sl[0u64].client_wearers[wi].was_swinging = swinging
+                    st_build_atts(mut sl[0u64], ht, cache, cfg, tw.is_player, is_invis, has_boots, left_h, swinging, ctick)
+                    if sl[0u64].scratch_atts.is_empty() {
+                        if tw.had_attachments {
+                            let _ = marrow.Gpu.entity_attachments_clear(eid)
+                            sl[0u64].client_wearers[wi].had_attachments = false
+                        }
+                    } else if marrow.Gpu.entity_attachments_set(eid, sl[0u64].scratch_atts.view_of()) {
+                        sl[0u64].client_wearers[wi].had_attachments = true
+                    }
                 }
             }
         }
@@ -1281,6 +1537,22 @@ priv fn st_on_combat(
     st.rng = rng_loc
 }
 
+priv fn st_on_living_damaged(
+    mut st: LiveState,
+    ht: HashTable,
+    cfg: Config,
+    tick: u64,
+    ev: marrow.LivingDamagedEvent,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let rng_loc: Rng = st.rng
+    let players: Vec<PlayerState> = std.mem.take<Vec<PlayerState>>(mut st.players)
+    let mimics: Vec<MimicState> = std.mem.take<Vec<MimicState>>(mut st.mimics)
+    handle_living_damaged(mut players, mut mimics, ht, cfg, tick, ev, mut rng_loc)
+    st.players = move players
+    st.mimics = move mimics
+    st.rng = rng_loc
+}
+
 priv fn st_build_atts(
     mut st: LiveState,
     ht: HashTable,
@@ -1290,9 +1562,10 @@ priv fn st_build_atts(
     is_invis: bool,
     has_boots: bool,
     left_h: bool,
+    swinging: bool,
     ctick: u64,
 ) {
     let atts: Vec<marrow.EntityAttachment> = std.mem.take<Vec<marrow.EntityAttachment>>(mut st.scratch_atts)
-    build_wearable_attachments(ht, cache, cfg, st.scratch_entries.view_of(), is_player, is_invis, has_boots, left_h, ctick, mut atts)
+    build_wearable_attachments(ht, cache, cfg, st.scratch_entries.view_of(), is_player, is_invis, has_boots, left_h, swinging, ctick, mut atts)
     st.scratch_atts = move atts
 }

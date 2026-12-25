@@ -1,0 +1,251 @@
+{
+  "texture_size": [
+    64,
+    64
+  ],
+  "textures": {
+    "chest": "artifacts:item/mimic_chest_normal",
+    "particle": "artifacts:item/mimic_chest_normal",
+    "mimic": "artifacts:entity/mimic"
+  },
+  "elements": [
+    {
+      "from": [
+        1,
+        -1,
+        8
+      ],
+      "to": [
+        15,
+        9,
+        22
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            3.5,
+            8.25,
+            7,
+            10.75
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        },
+        "east": {
+          "uv": [
+            0,
+            8.25,
+            3.5,
+            10.75
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        },
+        "south": {
+          "uv": [
+            10.5,
+            8.25,
+            14,
+            10.75
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        },
+        "west": {
+          "uv": [
+            7,
+            8.25,
+            10.5,
+            10.75
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        },
+        "up": {
+          "uv": [
+            7,
+            4.75,
+            10.5,
+            8.25
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        },
+        "down": {
+          "uv": [
+            3.5,
+            4.75,
+            7,
+            8.25
+          ],
+          "rotation": 180,
+          "texture": "#chest"
+        }
+      }
+    },
+    {
+      "from": [
+        14,
+        9,
+        9
+      ],
+      "to": [
+        14.01,
+        12,
+        21
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            6,
+            13.5,
+            9,
+            15
+          ],
+          "texture": "#mimic"
+        },
+        "west": {
+          "uv": [
+            7,
+            6.75,
+            8.5,
+            7.5
+          ],
+          "texture": "#mimic"
+        }
+      }
+    },
+    {
+      "from": [
+        2,
+        9,
+        9
+      ],
+      "to": [
+        2.01,
+        12,
+        21
+      ],
+      "faces": {
+        "east": {
+          "uv": [
+            10,
+            6.75,
+            11.5,
+            7.5
+          ],
+          "texture": "#mimic"
+        },
+        "west": {
+          "uv": [
+            0,
+            13.5,
+            3,
+            15
+          ],
+          "texture": "#mimic"
+        }
+      }
+    },
+    {
+      "from": [
+        2,
+        9,
+        21
+      ],
+      "to": [
+        14,
+        12,
+        21.01
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            8.5,
+            6.75,
+            10,
+            7.5
+          ],
+          "texture": "#mimic"
+        },
+        "south": {
+          "uv": [
+            3,
+            13.5,
+            6,
+            15
+          ],
+          "texture": "#mimic"
+        }
+      }
+    },
+    {
+      "from": [
+        2,
+        9.02,
+        9
+      ],
+      "to": [
+        14,
+        9.02,
+        21
+      ],
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            3,
+            0
+          ],
+          "texture": "#mimic"
+        },
+        "east": {
+          "uv": [
+            0,
+            0,
+            3,
+            0
+          ],
+          "texture": "#mimic"
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            3,
+            0
+          ],
+          "texture": "#mimic"
+        },
+        "west": {
+          "uv": [
+            0,
+            0,
+            3,
+            0
+          ],
+          "texture": "#mimic"
+        },
+        "up": {
+          "uv": [
+            12,
+            7.5,
+            15,
+            13.5
+          ],
+          "texture": "#mimic"
+        },
+        "down": {
+          "uv": [
+            0,
+            0,
+            3,
+            3
+          ],
+          "texture": "#mimic"
+        }
+      }
+    }
+  ]
+}

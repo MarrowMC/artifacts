@@ -59,6 +59,11 @@ test "mcnt_register_content_builds_cleanly" {
     register_content(mut b)
     let raw: Vec<u8> = b.finish()
     assert raw.len() > 256u64
+    let .Ok { value: view } = content.ContentPackView.open(raw.view_of()) else { assert false; return }
+    assert view.game_event_count() == 1u32
+    let .Some(ge) = view.game_event_at(raw.view_of(), 0u32) else { assert false; return }
+    assert ge.radius == 16u16 && ge.vibration_freq == 3u8
+    assert view.spawn_egg_count() == 1u32
 }
 
 test "loot_rarity_math_and_35_rules_and_generate_as_loot" {
@@ -181,13 +186,25 @@ test "protocol_and_save_codec_reject_spoofed_and_corrupt_blobs" {
     assert equipped_mask == item_bit(IT_OBSIDIAN_SKULL)
     assert cooldowns.len() == 1u64 && cooldowns[0u64].rem_ticks == 600u32
 
-    // Save codec round-trip + bit-flip corruption rejection
+    // S2C MimicState & MobEquip round-trips + rejections
+    let mp: [u8; 9] = encode_s2c_mimic_state(true, 77u32, 12u16)
+    let .Some(.MimicState { started, entity_id, ticks_in_air }) = decode_s2c(mp) else { assert false; return }
+    assert started && entity_id == 77u32 && ticks_in_air == 12u16
+    assert decode_s2c(encode_s2c_mimic_state(true, 0u32, 0u16)).is_none()
+    let ep: [u8; 7] = encode_s2c_mob_equip(88u32, IT_COWBOY_HAT)
+    let .Some(.MobEquip { entity_id: meid, item_idx }) = decode_s2c(ep) else { assert false; return }
+    assert meid == 88u32 && item_idx == IT_COWBOY_HAT
+    assert decode_s2c(encode_s2c_mob_equip(88u32, IT_UMBRELLA)).is_none()
+
+    // Save codec v2 round-trip (including mob_equips) + bit-flip corruption rejection
     let ps: [SavedPlayer; 1] = [SavedPlayer { uuid_hi: 10u64, uuid_lo: 20u64, disabled_toggles: 0x13u8, swim_charge_permille: 420u16 }]
     let ms: [SavedMimic; 1] = [SavedMimic { uuid_hi: 30u64, uuid_lo: 40u64, dormant: true, facing: 2u8 }]
-    let blob: Vec<u8> = encode_saved_world(ps, ms)
+    let es: [SavedMobEquip; 1] = [SavedMobEquip { uuid_hi: 50u64, uuid_lo: 60u64, item_idx: IT_NIGHT_VISION_GOGGLES }]
+    let blob: Vec<u8> = encode_saved_world(ps, ms, es)
     let .Some(sw) = decode_saved_world(blob.view_of()) else { assert false; return }
     assert sw.players.len() == 1u64 && sw.players[0u64] == ps[0u64]
     assert sw.mimics.len() == 1u64 && sw.mimics[0u64] == ms[0u64]
+    assert sw.mob_equips.len() == 1u64 && sw.mob_equips[0u64] == es[0u64]
 
     let corrupt: Vec<u8> = blob.clone()
     corrupt[12u64] = corrupt[12u64] ^ 1u8
@@ -251,7 +268,7 @@ test "ability_math_swim_data_mimic_and_wearable_attachments" {
         e.item_hash = ht.items[i]
         e.count = 1u32
         e.visible = true
-        build_wearable_attachments(ht, cache, cfg, [e], true, false, false, false, 10u64, mut atts)
+        build_wearable_attachments(ht, cache, cfg, [e], true, false, false, false, false, 10u64, mut atts)
         assert !atts.is_empty()
         assert atts.len() <= marrow.MAX_ENTITY_ATTACHMENTS
     }
@@ -260,8 +277,36 @@ test "ability_math_swim_data_mimic_and_wearable_attachments" {
     p_e.slot_hash = 7u64; p_e.item_hash = ht.items[IT_COWBOY_HAT.to_u64()]; p_e.count = 1u32
     let c_e: AccEntry = acc_entry_empty()
     c_e.slot_hash = 7u64; c_e.cosmetic = true; c_e.item_hash = ht.items[IT_VILLAGER_HAT.to_u64()]; c_e.count = 1u32
-    build_wearable_attachments(ht, cache, cfg, [p_e, c_e], true, false, false, false, 0u64, mut atts)
+    build_wearable_attachments(ht, cache, cfg, [p_e, c_e], true, false, false, false, false, 0u64, mut atts)
     assert atts.len() == 1u64 && atts[0u64].item_hash == ht.items[IT_VILLAGER_HAT.to_u64()]
+
+    // First-person glove flag is set on BOTH wide and slim variants (and glowing overlays).
+    let fg: AccEntry = acc_entry_empty()
+    fg.slot_hash = 9u64; fg.item_hash = ht.items[IT_FIRE_GAUNTLET.to_u64()]; fg.count = 1u32
+    build_wearable_attachments(ht, cache, cfg, [fg], true, false, false, false, false, 0u64, mut atts)
+    assert atts.len() == 4u64
+    for ai_i in 0u64..4u64 {
+        assert (atts[ai_i].flags & marrow.ATTACH_FLAG_FIRST_PERSON_ARM) != 0u8
+    }
+
+    // Pocket Piston switches to extended head meta on main arm while swinging, not on off arm.
+    let pp: AccEntry = acc_entry_empty()
+    pp.slot_hash = 9u64; pp.item_hash = ht.items[IT_POCKET_PISTON.to_u64()]; pp.count = 1u32
+    build_wearable_attachments(ht, cache, cfg, [pp], true, false, false, false, false, 0u64, mut atts)
+    let idle_meta: u32 = atts[0u64].meta_id
+    build_wearable_attachments(ht, cache, cfg, [pp], true, false, false, false, true, 0u64, mut atts)
+    assert atts[0u64].meta_id != idle_meta && atts[0u64].meta_id == cache.ids[23u64]
+    pp.index = 1u32
+    build_wearable_attachments(ht, cache, cfg, [pp], true, false, false, false, true, 0u64, mut atts)
+    assert atts[0u64].meta_id == cache.ids[6u64]
+
+    // Mimic 2-part animated attachments (closed at 0, clamped at +30/-60, hurt overlay on both).
+    let m0: [marrow.EntityAttachment; 2] = build_mimic_attachments(ht, cache, 0u16)
+    assert m0[0u64].bone == marrow.ATTACH_BONE_ROOT && m0[0u64].rx == 180.0f32 && m0[1u64].rx == 180.0f32
+    assert (m0[0u64].flags & marrow.ATTACH_FLAG_HURT_OVERLAY) != 0u8 && (m0[1u64].flags & marrow.ATTACH_FLAG_HURT_OVERLAY) != 0u8
+    let m20: [marrow.EntityAttachment; 2] = build_mimic_attachments(ht, cache, 20u16)
+    assert std.f32.abs(m20[0u64].rx - 210.0f32) < 1.0e-4f32
+    assert std.f32.abs(m20[1u64].rx - 120.0f32) < 1.0e-4f32
 
     // MCP1 custom_model_data patch is valid canonical MCP1
     let mcp1: Vec<u8> = encode_cmd_string_mcp1("w")

@@ -120,9 +120,61 @@ pub fn yaw_toward(dx: f64, dz: f64) -> f32 {
 pub fn mimic_find(mimics: [MimicState], entity: ai.EntityId) -> Option<u64> {
     if entity.bits == 0u64 { return .None }
     let i: u64 = 0u64
+    let eg: u32 = ai.EntityId.gen(entity)
+    let raw: u64 = entity.bits & 0xFFFF_FFFFu64
     while i < mimics.len() {
-        if mimics[i].entity.bits == entity.bits { return .Some(i) }
+        let me: ai.EntityId = mimics[i].entity
+        if me.bits == entity.bits { return .Some(i) }
+        if eg == 1u32 && ai.EntityId.gen(me) == 1u32 && raw != 0u64 && (me.bits & 0xFFFF_FFFFu64) == raw {
+            return .Some(i)
+        }
         i += 1u64
+    }
+    .None
+}
+
+/// Registers a live (`gen == 1`) Mimic or upgrades a matching pending transient `mimic_spawn` entry
+/// (preserving `dormant` and `facing` so campsite Mimics never duplicate or collide with player IDs).
+pub fn mimic_register_or_upgrade(
+    mut mimics: Vec<MimicState>,
+    entity: ai.EntityId,
+    uuid_hi: u64,
+    uuid_lo: u64,
+    default_dormant: bool,
+    default_facing: u8,
+) -> Option<u64> {
+    if mimic_find(mimics.view_of(), entity) is .Some(i) {
+        if mimics[i].uuid_hi == 0u64 && mimics[i].uuid_lo == 0u64 {
+            mimics[i].uuid_hi = uuid_hi
+            mimics[i].uuid_lo = uuid_lo
+        }
+        return .Some(i)
+    }
+    if uuid_hi != 0u64 || uuid_lo != 0u64 {
+        for i in 0u64..mimics.len() {
+            if mimics[i].uuid_hi == uuid_hi && mimics[i].uuid_lo == uuid_lo {
+                mimics[i].entity = entity
+                return .Some(i)
+            }
+        }
+    }
+    if ai.EntityId.gen(entity) == 1u32 {
+        for i in 0u64..mimics.len() {
+            if ai.EntityId.gen(mimics[i].entity) != 1u32 && mimics[i].uuid_hi == 0u64 && mimics[i].uuid_lo == 0u64 {
+                mimics[i].entity = entity
+                mimics[i].uuid_hi = uuid_hi
+                mimics[i].uuid_lo = uuid_lo
+                return .Some(i)
+            }
+        }
+    }
+    if mimics.len() < MAX_LIVE_MIMICS {
+        let ms: MimicState = mimic_state_new(entity, default_dormant, default_facing)
+        ms.uuid_hi = uuid_hi
+        ms.uuid_lo = uuid_lo
+        let idx: u64 = mimics.len()
+        mimics.push(ms)
+        return .Some(idx)
     }
     .None
 }
