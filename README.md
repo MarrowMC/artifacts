@@ -25,7 +25,7 @@ Not made by, endorsed by, or affiliated with Wouter Pauwels or the upstream cont
 ## Requirements
 
 - Minecraft Java Edition `26.4.1` (unmodified vanilla)
-- Marrow `v0.3.9+` (built against `snap-30d416ce`, `marrow 0.3.8` post-`#713` and `#734`, `SDK_SCHEMA_HASH = 0x001D17BC454B0E6D`, `sdk: "^0.3.8"`)
+- Marrow `v0.3.9+` (built against `snap-8fa168a6`, `marrow 0.3.8` post-`#713`, `#734`, `#748`, `#796`, `#799`, and `#800`, `SDK_SCHEMA_HASH = 0x945960E9E3034B77`, `sdk: "^0.3.8"`)
 - [`MarrowMC/accessories`](https://github.com/MarrowMC/accessories) `^0.0.1`
 
 ## License & Attribution

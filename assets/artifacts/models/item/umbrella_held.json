@@ -245,26 +245,26 @@
   "display": {
     "thirdperson_righthand": {
       "rotation": [
-        45,
+        0,
         0,
         0
       ],
       "translation": [
         0,
-        9,
-        7
+        0,
+        2
       ]
     },
     "thirdperson_lefthand": {
       "rotation": [
-        45,
+        0,
         0,
         0
       ],
       "translation": [
         0,
-        9,
-        7
+        0,
+        2
       ]
     },
     "firstperson_righthand": {
