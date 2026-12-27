@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-27 v0.0.4
+
+### Highlights
+
+- The Warp Drive works again with Ender Pearls on Marrow `v0.3.17` and newer. ([#7](https://github.com/MarrowMC/artifacts/pull/7))
+- Requires Marrow `v0.3.17`.
+
+**Full Changelog**: https://github.com/MarrowMC/artifacts/compare/v0.0.3...v0.0.4
+
 ## 2026-12-26 v0.0.3
 
 ### Highlights
