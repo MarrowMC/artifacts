@@ -12,8 +12,8 @@ pub const MIMIC_XP_REWARD: i32 = 10i32
 pub const MIMIC_ATTACK_DAMAGE: f32 = 5.0f32
 /// Upstream Mimic knockback resistance.
 pub const MIMIC_KNOCKBACK_RES: f64 = 0.8f64
-/// Upstream Mimic dormant wake distance (squared: 3.5 blocks / line of sight, or 16 when awake).
-pub const MIMIC_DORMANT_WAKE_DIST_SQ: f64 = 6.25f64
+/// Upstream Mimic dormant wake distance squared (`(FOLLOW_RANGE / 2.5)^2 = (16 / 2.5)^2 = 6.4^2 = 40.96`).
+pub const MIMIC_DORMANT_WAKE_DIST_SQ: f64 = 40.96f64
 /// Upstream Mimic follow range squared (`16 * 16`).
 pub const MIMIC_FOLLOW_RANGE_SQ: f64 = 256.0f64
 /// Upstream Mimic melee contact reach squared (`1.5 * 1.5`).
@@ -286,7 +286,7 @@ pub fn mimic_tick_one(
     }
 
     if m.dormant {
-        if best_pid != 0u32 && best_d2 <= MIMIC_DORMANT_WAKE_DIST_SQ && !peaceful {
+        if best_pid != 0u32 && best_d2 < MIMIC_DORMANT_WAKE_DIST_SQ && !peaceful {
             mimic_wake(mut m, best_pid)
         } else {
             return true

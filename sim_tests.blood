@@ -607,3 +607,55 @@ test "simhost_magnetism_filters_and_vampiric_and_spawn_equip" {
     }
     marrow.sim_close(move sim)
 }
+
+test "simhost_mimic_dormant_wake_distance" {
+    assert std.f64.abs(MIMIC_DORMANT_WAKE_DIST_SQ - 40.96f64) < 1.0e-12f64
+    let sim = marrow.sim_new()
+    let mimic_eid: ai.EntityId = marrow.sim_add_entity(
+        sim, "artifacts:mimic", 0i32,
+        marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 },
+        0.4375f32, 0.875f32, 60.0f32,
+    )
+    let surv: marrow.PlayerVitals = marrow.player_vitals_empty()
+    surv.health = 20.0f32
+    surv.max_health = 20.0f32
+    surv.game_mode = marrow.GAME_MODE_SURVIVAL
+    let crea: marrow.PlayerVitals = surv
+    crea.game_mode = marrow.GAME_MODE_CREATIVE
+
+    let _p1 = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 6.5f64, y: 64.0f64, z: 0.0f64 })
+    let _p2 = marrow.sim_add_player(sim, 2u32, 0i32, marrow.Vec3d { x: 6.4f64, y: 64.0f64, z: 0.0f64 })
+    let _p3 = marrow.sim_add_player(sim, 3u32, 0i32, marrow.Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 })
+    let _p4 = marrow.sim_add_player(sim, 4u32, 0i32, marrow.Vec3d { x: 6.39f64, y: 64.0f64, z: 0.0f64 })
+    let _p5 = marrow.sim_add_player(sim, 5u32, 0i32, marrow.Vec3d { x: 3.0f64, y: 64.0f64, z: 4.0f64 })
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(surv))
+    marrow.sim_set_player_vitals(sim, 2u32, .Some(surv))
+    marrow.sim_set_player_vitals(sim, 3u32, .Some(crea))
+    marrow.sim_set_player_vitals(sim, 4u32, .Some(surv))
+    marrow.sim_set_player_vitals(sim, 5u32, .Some(surv))
+
+    let ht: HashTable = hash_table_new()
+    let rng: Rng = rng_new(42u64)
+
+    provide { marrow.SimHost(sim) } {
+        let m: MimicState = mimic_state_new(mimic_eid, true, 2u8)
+        // 6.5 blocks away: stays dormant.
+        assert mimic_tick_one(mut m, ht, 20u64, [1u32], mut rng)
+        assert m.dormant && m.facing == 2u8 && m.target_player == 0u32
+        // Exact 6.4-block boundary (upstream uses strict `<`): stays dormant.
+        assert mimic_tick_one(mut m, ht, 40u64, [2u32], mut rng)
+        assert m.dormant && m.facing == 2u8 && m.target_player == 0u32
+        // Creative player within range: stays dormant.
+        assert mimic_tick_one(mut m, ht, 60u64, [3u32], mut rng)
+        assert m.dormant && m.facing == 2u8 && m.target_player == 0u32
+        // 6.39 blocks away (inside FOLLOW_RANGE / 2.5 = 6.4): wakes and clears facing.
+        assert mimic_tick_one(mut m, ht, 80u64, [4u32], mut rng)
+        assert !m.dormant && m.facing == 255u8 && m.target_player == 4u32
+
+        // 3D/diagonal 5.0 blocks away (3-4-5, beyond the old 2.5-block radius): wakes.
+        let m2: MimicState = mimic_state_new(mimic_eid, true, 1u8)
+        assert mimic_tick_one(mut m2, ht, 100u64, [5u32], mut rng)
+        assert !m2.dormant && m2.facing == 255u8 && m2.target_player == 5u32
+    }
+    marrow.sim_close(move sim)
+}
