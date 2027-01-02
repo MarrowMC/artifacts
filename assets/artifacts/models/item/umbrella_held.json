@@ -5,7 +5,7 @@
   ],
   "gui_light": "front",
   "textures": {
-    "particle": "block/oak_log",
+    "particle": "artifacts:item/umbrella_held",
     "umbrella": "artifacts:item/umbrella_held"
   },
   "elements": [
