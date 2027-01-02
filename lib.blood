@@ -79,6 +79,8 @@ pub struct LiveState {
     pub save_dirty: bool
     /// Total campsites placed in this session (for diagnostics).
     pub campsites_placed: u32
+    /// Per-world cached block-state IDs and `BlockFacts` flags for campsite generation.
+    pub campsite_cache: CampsiteCache
 
     // Client-only state (cleared on world load / shutdown; never persisted).
     /// Cached `custom_model_data` `meta_id`s for 3D wearable sub-parts.
@@ -143,6 +145,7 @@ pub fn live_state_new() -> LiveState {
         save_load_failed: false
         save_dirty: false
         campsites_placed: 0u32
+        campsite_cache: campsite_cache_new()
         wearable_metas: wearable_meta_cache_new()
         client_render_dirty: true
         client_wearers: []
@@ -442,9 +445,12 @@ pub fn on_world_load() needs { marrow.Core, marrow.Save, marrow.WorldRead } {
     sl[0u64].save_load_failed = false
     sl[0u64].save_dirty = false
     sl[0u64].campsites_placed = 0u32
+    campsite_cache_clear(mut sl[0u64].campsite_cache)
 
     let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
     let seed_hi: u64 = wire.get_u64_le(wid.world_id, 0u64) ^ wire.get_u64_le(wid.world_id, 8u64)
+    sl[0u64].campsite_cache.world_seed = seed_hi
+    sl[0u64].campsite_cache.seed_ready = true
     sl[0u64].rng = rng_new(splitmix64(seed_hi ^ 0xA471_FAC7_2026_1225u64))
 
     let buf: [u8; 49152] = [0u8; 49152]
@@ -929,11 +935,18 @@ pub fn on_chunk_gen() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, 
     let .Ready { lease } = marrow.state_try_claim<std.Box<LiveState>>() else { return }
     defer marrow.state_release<std.Box<LiveState>>(move lease)
     let sl: [LiveState] = std.Box.view_of_mut<LiveState>(mut lease.value)
-    let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
-    let seed: u64 = wire.get_u64_le(wid.world_id, 0u64) ^ wire.get_u64_le(wid.world_id, 8u64)
-    let ht: HashTable = sl[0u64].ht
     let cfg: Config = sl[0u64].config
-    let n: u32 = try_generate_campsites_in_chunk(mut sl[0u64].mimics, ht, cfg, seed, ev.dim, ev.cx, ev.cz)
+    if cfg.general.campsite_count <= 0i32 { return }
+    let cache_loc: CampsiteCache = sl[0u64].campsite_cache
+    if !cache_loc.seed_ready {
+        let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
+        cache_loc.world_seed = wire.get_u64_le(wid.world_id, 0u64) ^ wire.get_u64_le(wid.world_id, 8u64)
+        cache_loc.seed_ready = true
+    }
+    let seed: u64 = cache_loc.world_seed
+    let ht: HashTable = sl[0u64].ht
+    let n: u32 = try_generate_campsites_in_chunk_cached(mut sl[0u64].mimics, mut cache_loc, ht, cfg, seed, ev.dim, ev.cx, ev.cz)
+    sl[0u64].campsite_cache = cache_loc
     if n > 0u32 {
         sl[0u64].campsites_placed += n
         if sl[0u64].campsites_placed <= 8u32 {
@@ -1048,7 +1061,9 @@ pub fn on_command_exec() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrit
         let ht: HashTable = sl[0u64].ht
         let cfg: Config = sl[0u64].config
         let rng_loc: Rng = sl[0u64].rng
-        place_campsite_at(mut sl[0u64].mimics, ht, cfg, dim, ox, oy, oz, mut rng_loc)
+        let cache_loc: CampsiteCache = sl[0u64].campsite_cache
+        place_campsite_at_cached(mut sl[0u64].mimics, mut cache_loc, ht, cfg, dim, ox, oy, oz, mut rng_loc)
+        sl[0u64].campsite_cache = cache_loc
         sl[0u64].rng = rng_loc
         sl[0u64].campsites_placed += 1u32
         marrow.Core.log(.Info, "[Artifacts] Placed campsite at ($ox, $oy, $oz)")

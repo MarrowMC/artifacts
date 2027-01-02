@@ -659,3 +659,98 @@ test "simhost_mimic_dormant_wake_distance" {
     }
     marrow.sim_close(move sim)
 }
+
+test "simhost_campsite_no_overlap_preserves_campfires_and_reuses_cache" {
+    // Exact 5x4x5 footprint overlap boundary checks.
+    assert campsite_footprints_overlap(8i32, 10i32, 8i32, 8i32, 10i32, 8i32)
+    assert campsite_footprints_overlap(8i32, 10i32, 8i32, 12i32, 13i32, 12i32)
+    assert !campsite_footprints_overlap(8i32, 10i32, 8i32, 13i32, 10i32, 8i32)
+    assert !campsite_footprints_overlap(8i32, 10i32, 8i32, 8i32, 10i32, 13i32)
+    assert !campsite_footprints_overlap(8i32, 10i32, 8i32, 8i32, 14i32, 8i32)
+
+    let sim = marrow.sim_new()
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let full_box: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let solid_flags: u32 = marrow.BLOCK_KNOWN | marrow.BLOCK_STURDY_UP
+    let stone_id: u32 = 1u32
+    let cobble_id: u32 = 2u32
+    let cave_air_id: u32 = 3u32
+    let cf_unlit_id: u32 = 4u32
+    let cf_lit_id: u32 = 5u32
+    let soul_cf_id: u32 = 6u32
+    marrow.sim_register_block_state(sim, stone_id, "minecraft:stone", true, solid_flags, 1.5f32, full_box)
+    marrow.sim_register_block_state(sim, cobble_id, "minecraft:cobblestone", true, solid_flags, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, cave_air_id, "minecraft:cave_air", true, marrow.BLOCK_KNOWN, 0.0f32, [])
+    marrow.sim_register_block_state(sim, cf_unlit_id, "minecraft:campfire[facing=north,lit=false,signal_fire=false,waterlogged=false]", true, marrow.BLOCK_KNOWN, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, cf_lit_id, "minecraft:campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]", false, marrow.BLOCK_KNOWN, 2.0f32, full_box)
+    marrow.sim_register_block_state(sim, soul_cf_id, "minecraft:soul_campfire[facing=north,lit=true,signal_fire=false,waterlogged=false]", false, marrow.BLOCK_KNOWN, 2.0f32, full_box)
+
+    let ht: HashTable = hash_table_new()
+    let cfg: Config = config_default()
+    cfg.general.campsite_count = 100i32
+    cfg.general.campsite_min_y = 10i32
+    cfg.general.campsite_max_y = 13i32
+    cfg.general.campsite_mimic_chance = 0.0f64
+
+    let cache: CampsiteCache = campsite_cache_new()
+    provide { marrow.SimHost(sim) } {
+        // Build a flat 16x16 cave room: stone floor at y=9, cave_air at y=10..=13, stone ceiling at y=14.
+        let x: i32 = 0i32
+        while x < 16i32 {
+            let z: i32 = 0i32
+            while z < 16i32 {
+                marrow.WorldWrite.set_block(0i32, x, 9i32, z, stone_id)
+                let y: i32 = 10i32
+                while y <= 13i32 {
+                    marrow.WorldWrite.set_block(0i32, x, y, z, cave_air_id)
+                    y += 1i32
+                }
+                marrow.WorldWrite.set_block(0i32, x, 14i32, z, stone_id)
+                z += 1i32
+            }
+            x += 1i32
+        }
+
+        // Disabled count must not even populate the cache.
+        let off_cfg: Config = cfg
+        off_cfg.general.campsite_count = 0i32
+        let mimics: Vec<MimicState> = []
+        assert try_generate_campsites_in_chunk_cached(mut mimics, mut cache, ht, off_cfg, 42u64, 0i32, 0i32, 0i32) == 0u32
+        assert !cache.core_ready
+
+        // High attempt count in one flat cave room: every placed campsite keeps its campfire and stays disjoint.
+        let placed: u32 = try_generate_campsites_in_chunk_cached(mut mimics, mut cache, ht, cfg, 12345u64, 0i32, 0i32, 0i32)
+        assert placed >= 2u32
+        assert cache.core_ready
+        assert cache.cave_air == cave_air_id && cache.stone == stone_id && cache.campfire_unlit == cf_unlit_id
+
+        let cfs: Vec<(i32, i32)> = []
+        let cx_i: i32 = 0i32
+        while cx_i < 16i32 {
+            let cz_i: i32 = 0i32
+            while cz_i < 16i32 {
+                let st: u32 = marrow.WorldRead.get_block(0i32, cx_i, 10i32, cz_i)
+                if st == cf_unlit_id || st == cf_lit_id || st == soul_cf_id {
+                    cfs.push((cx_i, cz_i))
+                }
+                cz_i += 1i32
+            }
+            cx_i += 1i32
+        }
+        assert cfs.len() == placed.to_u64()
+        let i: u64 = 0u64
+        while i < cfs.len() {
+            let j: u64 = i + 1u64
+            while j < cfs.len() {
+                assert !campsite_footprints_overlap(cfs[i].0, 10i32, cfs[i].1, cfs[j].0, 10i32, cfs[j].1)
+                j += 1u64
+            }
+            i += 1u64
+        }
+
+        // Clearing the cache resets cached state IDs and flags.
+        campsite_cache_clear(mut cache)
+        assert !cache.core_ready && !cache.seed_ready && cache.stone == 0u32
+    }
+    marrow.sim_close(move sim)
+}
